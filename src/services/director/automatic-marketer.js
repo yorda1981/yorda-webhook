@@ -24,35 +24,63 @@ const CATEGORY_NAMES = Object.freeze({
     confianza: "Confianza y transparencia",
     "opciones-recepcion": "Opciones de recepción"
 });
+const SAFE_OPENING_FALLBACKS = Object.freeze({
+    "como-utilizar-yorda": "¿Prefieres conocer los pasos antes de comenzar?",
+    captacion: "¿Ya sabes cuánto quieres enviar?",
+    referidos: "¿A quién le compartirías una recomendación?",
+    "preguntas-frecuentes": "¿Qué parte del proceso te gustaría aclarar?",
+    confianza: "¿Qué te ayuda a decidir con más tranquilidad?",
+    "opciones-recepcion": "¿Qué modalidad estás buscando para tu destinatario?"
+});
 
 // CTAs aprobadas por código. La IA solo selecciona un identificador y nunca
 // puede inventar condiciones, tasas, descuentos o destinos de contacto.
 const CATEGORY_CTAS = Object.freeze({
     "como-utilizar-yorda": [
-        { id: "ask_steps", text: "Si quieres revisar algún paso, escríbenos por privado al bot oficial de YORDA." },
-        { id: "start_quote", text: "Cuando quieras empezar, pide una cotización por privado al bot oficial de YORDA." }
+        { id: "ask_steps", goal: "resolver dudas sobre los pasos", intent: /paso|proceso|duda|pregunt/i },
+        { id: "start_quote", goal: "iniciar una cotización", intent: /cotiz|c[aá]lcul|monto|enviar/i }
     ],
     captacion: [
-        { id: "request_quote", text: "Pide una cotización por privado al bot oficial de YORDA para conocer tu caso." },
-        { id: "ask_question", text: "Si tienes una duda, consúltanos por privado en el bot oficial de YORDA." }
+        { id: "request_quote", goal: "solicitar una cotización", intent: /cotiz|c[aá]lcul|monto|recib|envi/i },
+        { id: "ask_question", goal: "hacer una consulta inicial", intent: /pregunt|consulta|duda/i }
     ],
     referidos: [
-        { id: "request_link", text: "Pide en privado al bot tu enlace personal para compartirlo." },
-        { id: "ask_referral", text: "Consulta al bot oficial cómo funciona tu enlace de referido." }
+        { id: "request_link", goal: "solicitar un enlace personal", intent: /enlace|c[oó]digo/i },
+        { id: "ask_referral", goal: "consultar las condiciones vigentes del programa", intent: /referid|recomend|condicion|programa/i }
     ],
     "preguntas-frecuentes": [
-        { id: "ask_question", text: "Si quieres aclarar algo, escríbenos por privado al bot oficial de YORDA." },
-        { id: "request_quote", text: "Puedes pedir una cotización por privado al bot oficial de YORDA." }
+        { id: "ask_question", goal: "resolver una duda concreta", intent: /pregunt|consulta|duda|aclar|resolv|comprob|entend/i },
+        { id: "request_quote", goal: "consultar un cálculo", intent: /cotiz|c[aá]lcul|monto/i }
     ],
     confianza: [
-        { id: "ask_process", text: "Si quieres conocer un paso del proceso, consúltanos por privado." },
-        { id: "request_quote", text: "Cuando quieras consultar tu caso, pide una cotización al bot oficial." }
+        { id: "ask_process", goal: "conocer cómo funciona una etapa", intent: /proceso|paso|funcion|comprobante|confirm|estado|operaci|seguimiento/i },
+        { id: "request_quote", goal: "consultar el caso antes de decidir", intent: /cotiz|c[aá]lcul|consult/i }
     ],
     "opciones-recepcion": [
-        { id: "ask_modes", text: "Escríbenos por privado y pregunta qué modalidad está disponible para tu caso." },
-        { id: "request_quote", text: "Pide una cotización al bot oficial para revisar las opciones vigentes." }
+        { id: "ask_modes", goal: "consultar una modalidad de recepción disponible", intent: /modalidad|recibir|opci[oó]n/i },
+        { id: "request_quote", goal: "cotizar las opciones disponibles", intent: /cotiz|c[aá]lcul|opci[oó]n/i }
     ]
 });
+
+// Anclas verificables por hecho. Admiten redacción natural, pero exigen que
+// el texto conserve los conceptos críticos de la fuente y bloquean promesas,
+// dinero y condiciones que solo puede insertar código desde configuración.
+const CLAIM_ANCHORS = Object.freeze({
+    quote_amount: [/cotiz|c[aá]lcul/i, /bot/i, /mont|cantid|valor|cu[aá]nto/i, /envi|transfer/i],
+    quote_accept: [/cotiz/i, /revis|mir|consult/i, /continu|confirm|acept/i],
+    pix_steps: [/pix/i, /bot/i, /comprobante/i],
+    operation_updates: [/bot/i, /operaci|remesa|env[ií]o/i, /confirm|complet|cancel|estado/i],
+    service: [/yorda/i, /envi|transfer/i, /dinero|remesa/i, /cuba/i],
+    quote_choices: [/cotiz|c[aá]lcul/i, /recib|lleg/i, /famil|destinatari/i],
+    quote_current: [/cotiz/i, /nuev|actualiz|volver a pedir/i],
+    proof_review: [/comprobante/i, /confirm/i, /revis|verific|persona/i],
+    human_help: [/bot/i, /persona|equipo|atenci[oó]n human/i, /ayud|habl|contact/i],
+    share_personal_link: [/bot/i, /enlace|c[oó]digo/i, /comp[aá]rt|recomend|invitar/i]
+});
+
+const UNSUPPORTED_CLAIM = /(?:\bR\$|\bBRL\b|\d|descuent|bonific|gratis|sin costo|sin compromiso|comisi[oó]n|tasa|cotizaci[oó]n garantiz|garantiz|inmediat|\bminut|\bsegund|plazo|d[ií]as|horas|seguridad absoluta|sin riesgo|mejor|l[ií]der|n[uú]mero uno|siempre|nunca|urgente|solo por hoy|[uú]ltima oportunidad|testimonio|r[aá]pid|f[aá]cil|sencill|confiable|segur[oa]|econ[oó]mic|barat|sin complic|ahorr|beneficio|ventaja|adicional|\bextra\b|\bVIP\b|\bpremium\b)/i;
+const BRIDGE_UNVERIFIED = /(?:\bYORDA\b|\bCuba\b|\bPIX\b|\bCUP\b|\bUSD\b|\bMLC\b|\bR\$|\d|cotiz|tasa|descuent|comisi[oó]n|entreg|remesa|transfer|garant|disponible|flexibil|prefer|modalidad|opci[oó]n|se adapta|a tu medida|r[aá]pid|segur|beneficio|promo|enlace|referid|bot oficial)/i;
+const CTA_ACTION = /(?:pide|solicita|consulta|pregunta|escribe|cu[eé]ntanos|comparte|recomienda|inicia|revisa|descubr|conoc|env[ií]a|habla|averigua|cotiza|aclara|invita|comprueba|explora|entiende|resuelve|quieres|te gustar[ií]a)/i;
 
 const FACTS = Object.freeze({
     "como-utilizar-yorda": [
@@ -79,7 +107,7 @@ const FACTS = Object.freeze({
     ]
 });
 
-const SAFE_HOOK_BANNED = /(?:garantiz\w*|seguridad absoluta|100\s*%|instant[aá]ne\w*|en minutos|entrega inmediata|sin riesgo|sin comisi[oó]n|descuento|bonificaci[oó]n|gratis|solo por hoy|[uú]ltima oportunidad|aprovecha antes|tasa especial|mejor tasa|te pagamos|ganancia segura|testimonio|cliente dijo|n[uú]mero uno)/i;
+const SAFE_HOOK_BANNED = /(?:garantiz\w*|seguridad absoluta|100\s*%|instant[aá]ne\w*|en minutos|entrega inmediata|sin riesgo|sin comisi[oó]n|descuento|bonificaci[oó]n|gratis|solo por hoy|[uú]ltima oportunidad|aprovecha antes|tasa especial|mejor tasa|mejor opci[oó]n|te pagamos|ganancia segura|testimonio|cliente dijo|n[uú]mero uno)/i;
 
 function marketerError(message, status = 400) {
     return Object.assign(new Error(message), { status, code: "DIRECTOR_MARKETER_VALIDATION" });
@@ -97,15 +125,15 @@ function referralBudget(config, summary) {
 
 function assertSafeHook(hook) {
     const value = String(hook || "").trim();
-    if (value.length < 15 || value.length > 150 || !value.endsWith("?")) {
-        throw marketerError("La apertura no es una pregunta breve aprobable.", 422);
+    if (value.length < 12 || value.length > 150) {
+        throw marketerError("La apertura debe ser breve y adecuada para una publicación.", 422);
     }
     if (/\d|https?:\/\/|www\.|wa\.me|\+\d|(?:R\$|BRL|CUP|USD|MLC)\s*\d/i.test(value)) {
         throw marketerError("La apertura contiene cifras, valores o enlaces no permitidos.", 422);
     }
     if (SAFE_HOOK_BANNED.test(value)) throw marketerError("La apertura incluye una promesa o promoción no autorizada.", 422);
-    if (!/^¿(?:quieres|te gustaría|tienes dudas|sabes cómo|cómo puedes|te interesa|necesitas|quieres saber|te gustaría saber)\b/i.test(value)) {
-        throw marketerError("La apertura debe ser una pregunta neutral sin afirmaciones comerciales no verificadas.", 422);
+    if (!/[.!?…]$/.test(value)) {
+        throw marketerError("La apertura debe estar redactada como una frase completa.", 422);
     }
     return value;
 }
@@ -170,19 +198,33 @@ function marketerSchema(facts, category) {
         type: "object", additionalProperties: false,
         properties: {
             gancho: { type: "string" },
-            cuerpo: { type: "string" },
-            hechosUsados: { type: "array", items: { type: "string", enum: facts.map(fact => fact.id) } },
-            llamadaAccionId: { type: "string", enum: (CATEGORY_CTAS[category] || []).map(cta => cta.id) },
+            puente: { type: "string" },
+            afirmaciones: { type: "array", items: {
+                type: "object", additionalProperties: false,
+                properties: { hechoId: { type: "string", enum: facts.map(fact => fact.id) }, texto: { type: "string" } },
+                required: ["hechoId", "texto"]
+            } },
+            llamadaAccion: { type: "string" },
             aporte: { type: "string" }
         },
-        required: ["gancho", "cuerpo", "hechosUsados", "llamadaAccionId", "aporte"]
+        required: ["gancho", "puente", "afirmaciones", "llamadaAccion", "aporte"]
     };
 }
 
-function bodyMatchesVerifiedFacts(body, selectedFacts) {
-    const normalize = value => String(value || "").trim().replace(/\s+/g, " ");
-    const expected = (selectedFacts || []).map(fact => fact.text).join("\n\n");
-    return Boolean(expected) && normalize(body) === normalize(expected);
+function claimMatchesVerifiedFact(claim, fact) {
+    const text = String(claim || "").trim();
+    if (!text || text.length < 20 || text.length > 280 || UNSUPPORTED_CLAIM.test(text)) return false;
+    const controlledTerms = [/\bCuba\b/i, /\bYORDA\b/i, /\bPIX\b/i, /\bCUP\b/i, /\bUSD\b/i, /\bMLC\b/i, /\bBRL\b/i, /\bBrasil\b/i, /\btarjeta\b/i, /\befectivo\b/i, /\bentrega\b/i];
+    if (controlledTerms.some(pattern => pattern.test(text) && !pattern.test(fact.text))) return false;
+    const moneyTerms = text.match(/\b(?:CUP|USD|MLC|PIX)\b/gi) || [];
+    if (moneyTerms.some(term => !new RegExp(`\\b${term}\\b`, "i").test(fact.text))) return false;
+    if (fact.id.startsWith("mode_")) {
+        const modality = fact.text.replace(/^La configuración actual contempla\s+/i, "").replace(/\.$/, "");
+        const terms = modality.toLocaleLowerCase("es").match(/[a-záéíóúñ]+/gi) || [];
+        return terms.filter(term => term.length > 2).every(term => new RegExp(`\\b${term}\\b`, "i").test(text));
+    }
+    const anchors = CLAIM_ANCHORS[fact.id];
+    return Boolean(anchors?.every(pattern => pattern.test(text)));
 }
 
 function summarizeRecentMessages(recent = []) {
@@ -197,31 +239,84 @@ function buildPrompt(category, facts, objective, recent = []) {
     return [
         `Categoría autorizada: ${CATEGORY_NAMES[category]}.`,
         `Objetivo comercial respaldado: ${objective.reason}.`,
-        "Propón una publicación completa: apertura, cuerpo y llamada a la acción. La apertura debe ser una pregunta neutral. Selecciona de uno a tres IDs de hechos verificados y devuelve en cuerpo exactamente sus textos, en ese orden, separados por una línea en blanco. No parafrasees ni añadas frases. Para la llamada a la acción, elige un ID aprobado.",
-        "No añadas afirmaciones, condiciones, tasas, importes, descuentos, comisiones, plazos, garantías, urgencia, enlaces ni testimonios. No inventes datos. El cuerpo debe coincidir exactamente con los hechos seleccionados.",
-        `LLAMADAS A LA ACCIÓN PERMITIDAS: ${JSON.stringify(ctas)}`,
+        "Escribe una campaña completa, natural y persuasiva, no una respuesta de soporte. Varía el enfoque, la estructura y la longitud según el objetivo. Devuelve: apertura, puente emocional breve, afirmaciones comerciales y CTA.",
+        "El puente solo puede ser retórico o motivacional; no puede afirmar nada sobre YORDA, el servicio, tasas, pagos, beneficios, entregas o condiciones. Cada afirmación factual debe ir en afirmaciones con el ID de hecho que la respalda. Puedes redactarla con tus propias palabras, pero conserva todos los conceptos verificables del hecho. El código comprobará esos conceptos y rechazará cifras, promesas y condiciones no autorizadas.",
+        "La CTA debe ser una acción concreta apropiada para el objetivo. No inventes precios, tasas, descuentos, comisiones, plazos, garantías, modalidades, urgencia, enlaces ni testimonios. No uses lenguaje de soporte como 'responde 1'.",
+        `OBJETIVOS DE CTA permitidos (elige uno y redacta una CTA natural): ${JSON.stringify(ctas.map(({ id, goal }) => ({ id, goal })))}`,
         `PUBLICACIONES RECIENTES (no repitas categoría, enfoque, apertura ni CTA): ${JSON.stringify(summarizeRecentMessages(recent))}`,
         `HECHOS VERIFICADOS PARA EL CUERPO: ${JSON.stringify(facts.map(({ id, text }) => ({ id, text })))}`
     ].join("\n");
 }
 
-function buildCategoryContent(category, hook, facts, selectedIds, ctaId, extra = {}) {
-    const selected = [...new Set(selectedIds)].map(id => facts.find(fact => fact.id === id)).filter(Boolean);
+function buildCategoryContent(category, hook, bridge, claims, facts, ctaText, extra = {}) {
+    const safeHook = assertSafeHook(hook);
+    if (BRIDGE_UNVERIFIED.test(safeHook)) throw marketerError("La apertura contiene una afirmación factual no asociada a evidencia.", 422);
+    const selected = (claims || []).map(claim => facts.find(fact => fact.id === claim.hechoId)).filter(Boolean);
     if (!selected.length || selected.length > 3) throw marketerError("La IA no seleccionó hechos verificables suficientes.", 422);
-    const cta = (CATEGORY_CTAS[category] || []).find(item => item.id === ctaId);
-    if (!cta) throw marketerError("La IA no seleccionó una llamada a la acción aprobada.", 422);
-    const lines = [`*${CATEGORY_NAMES[category]}*`, hook, ...selected.map(fact => fact.text)];
+    if (selected.length !== claims.length || selected.some((fact, index) => !claimMatchesVerifiedFact(claims[index].texto, fact))) {
+        throw marketerError("Una afirmación no conserva los conceptos de su hecho verificado o contiene información no autorizada.", 422);
+    }
+    const cleanBridge = String(bridge || "").trim();
+    if (cleanBridge.length < 20 || cleanBridge.length > 220 || BRIDGE_UNVERIFIED.test(cleanBridge)) {
+        throw marketerError("El texto creativo incluye una afirmación comercial que debe validarse como hecho.", 422);
+    }
+    const allowedCtas = CATEGORY_CTAS[category] || [];
+    const ctaRule = allowedCtas.find(item => item.intent.test(ctaText || ""));
+    const cta = String(ctaText || "").trim();
+    if (!ctaRule || cta.length < 12 || cta.length > 180 || !CTA_ACTION.test(cta) || UNSUPPORTED_CLAIM.test(cta)) {
+        throw marketerError("La llamada a la acción no corresponde al objetivo o contiene una condición no autorizada.", 422);
+    }
+    const officialRoute = /bot oficial de yorda|bot de yorda/i.test(cta) ? "" : " por privado al bot oficial de YORDA";
+    const lines = [`*${CATEGORY_NAMES[category]}*`, safeHook, cleanBridge, ...claims.map(claim => claim.texto)];
     if (category === "referidos") {
         const { config, budget } = extra;
         if (!config || budget.available < Number(config.max_reward_brl || 0)) throw marketerError("El programa de referidos no tiene presupuesto suficiente para admitir otra participación.", 409);
         const expiry = new Intl.DateTimeFormat("es-BR", { dateStyle: "short", timeZone: TIME_ZONE }).format(new Date(config.expires_at));
         lines.push(`Recompensa configurada: ${Number(config.reward_pct)} % de la primera remesa válida del referido, con un máximo de R$ ${Number(config.max_reward_brl).toFixed(2)}. Programa vigente hasta ${expiry}, sujeto al presupuesto disponible y a la validación de la operación.`);
     }
-    lines.push(cta.text);
+    lines.push(`${cta.replace(/[.!?…]*$/, "")}${officialRoute}.`);
     const body = lines.join("\n\n");
     if (body.length < 180 || body.length > 1500) throw marketerError("La publicación queda fuera del rango de longitud permitido.", 422);
     if (/https?:\/\/|www\.|wa\.me|\+\d{5,}/i.test(body)) throw marketerError("La publicación contiene un enlace o teléfono no validado.", 422);
-    return { body, factIds: selected.map(fact => fact.id) };
+    return { body, factIds: [...new Set(selected.map(fact => fact.id))], claims: claims.map(claim => ({ factId: claim.hechoId, text: claim.texto })) };
+}
+
+function validateGeneratedCampaign(category, data, facts, extra = {}) {
+    const errors = [];
+    let hook = String(data?.gancho || "").trim();
+    let openingFallback = false;
+    try { hook = assertSafeHook(hook); }
+    catch (_) {
+        hook = SAFE_OPENING_FALLBACKS[category] || "¿Qué parte te gustaría conocer mejor?";
+        openingFallback = true;
+    }
+    if (BRIDGE_UNVERIFIED.test(hook)) {
+        hook = SAFE_OPENING_FALLBACKS[category] || "¿Qué parte te gustaría conocer mejor?";
+        openingFallback = true;
+    }
+    const requestedClaims = Array.isArray(data?.afirmaciones) ? data.afirmaciones : [];
+    const claims = requestedClaims.slice(0, 3).map(claim => ({ hechoId: String(claim?.hechoId || ""), texto: String(claim?.texto || "").trim() }));
+    if (!claims.length) errors.push("La propuesta debe contener al menos una afirmación verificable.");
+    if (claims.some(claim => !facts.some(fact => fact.id === claim.hechoId))) errors.push("La propuesta citó un hecho que no está permitido para esta categoría.");
+    if (new Set(claims.map(claim => claim.hechoId)).size !== claims.length) errors.push("La propuesta repitió una afirmación sin aportar un hecho distinto.");
+    if (claims.some(claim => !claimMatchesVerifiedFact(claim.texto, facts.find(fact => fact.id === claim.hechoId) || { id: "unknown", text: "" }))) {
+        errors.push("Una afirmación no conserva los conceptos de su hecho verificado o contiene información no autorizada.");
+    }
+    const bridge = String(data?.puente || "").trim();
+    if (bridge.length < 20 || bridge.length > 220 || BRIDGE_UNVERIFIED.test(bridge)) errors.push("El puente creativo contiene una afirmación comercial no asociada a evidencia.");
+    const ctaText = String(data?.llamadaAccion || "").trim();
+    const allowedCtas = CATEGORY_CTAS[category] || [];
+    if (!allowedCtas.some(cta => cta.intent.test(ctaText)) || !CTA_ACTION.test(ctaText) || UNSUPPORTED_CLAIM.test(ctaText)) {
+        errors.push("La llamada a la acción no es concreta o no corresponde al objetivo de la campaña.");
+    }
+    let content = null;
+    try { content = buildCategoryContent(category, hook, bridge, claims, facts, ctaText, extra); }
+    catch (error) { errors.push(String(error.message || error)); }
+    const aporte = String(data?.aporte || "").trim().slice(0, 600);
+    if (aporte.length < 20) errors.push("La IA no explicó el aporte comercial.");
+    return { valid: Boolean(content) && errors.length === 0, errors, content, hook, openingFallback,
+        claims: content?.claims || [],
+        aporte: aporte.length >= 20 ? aporte : `Campaña comercial basada en hechos verificados para ${CATEGORY_NAMES[category]}.` };
 }
 
 async function loadCategoryFacts(category, db = pool, now = new Date(), dependencies = {}) {
@@ -345,12 +440,11 @@ async function runDaily({ db = pool, now = new Date(), marketerConfig = null, ma
     if (!objective) return { status: "SIN_PUBLICACION", reason: "No hay objetivo editorial disponible." };
 
     const facts = factsByCategory.get(objective.category).facts;
-    const allowedCtas = CATEGORY_CTAS[objective.category] || [];
     const llm = dependencies.llm || llmGateway;
     let data;
     try {
         ({ data } = await llm.completeJson({
-            tarea: "redaccion", system: "Eres el responsable creativo de una publicación comercial de YORDA. Propón apertura, cuerpo y llamada a la acción, pero limita el cuerpo a IDs de hechos verificados y la llamada a acción a un ID aprobado. No decides condiciones comerciales, no apruebas ni publicas.",
+            tarea: "redaccion", system: "Eres el responsable creativo de campañas comerciales de YORDA. Escribe para despertar interés y mover a una acción concreta, con tono humano, persuasivo y variado; no redactes respuestas de soporte. Redactas apertura, puente, afirmaciones y CTA. Solo las afirmaciones citadas pueden describir hechos de YORDA. No inventas hechos, condiciones ni cifras, no apruebas ni publicas.",
             user: buildPrompt(objective.category, facts, objective, recentContent), temperature: 0.4,
             contextMetrics: { marketerCategory: objective.category, verifiedFacts: facts.length, recentPublishedMessages: Math.min(recentContent.length, 6), clientRows: 0, operationRows: 0, fullConversationMessages: 0 },
             responseSchema: marketerSchema(facts, objective.category)
@@ -359,45 +453,22 @@ async function runDaily({ db = pool, now = new Date(), marketerConfig = null, ma
         return { status: "RECHAZADO", category: objective.category, code: error.code || "MARKETER_GENERATION_FAILED",
             reason: `La respuesta generativa no superó el esquema estricto: ${String(error.message || error).slice(0, 200)}` };
     }
-    const validationErrors = [];
-    const rawHook = String(data?.gancho || "").trim();
-    let hook = rawHook;
-    let openingFallback = false;
-    try { hook = assertSafeHook(rawHook); }
-    catch (_) {
-        // A faulty opening is replaceable because the body is assembled from
-        // verified facts and the IA cannot author commercial claims. Validate
-        // the fallback itself, then run the normal validations on the complete
-        // resulting content below.
-        hook = assertSafeHook("¿Quieres conocer mejor este proceso?");
-        openingFallback = true;
+    const checked = validateGeneratedCampaign(objective.category, data, facts, factsByCategory.get(objective.category).referral);
+    if (!checked.valid) {
+        return { status: "RECHAZADO", category: objective.category, code: "MARKETER_CLAIM_VALIDATION",
+            reason: checked.errors.join(" ").slice(0, 600) };
     }
-    const requestedIds = Array.isArray(data?.hechosUsados) ? data.hechosUsados : [];
-    const validIds = [...new Set(requestedIds)].filter(id => facts.some(fact => fact.id === id)).slice(0, 3);
-    if (!validIds.length) validationErrors.push("La IA no seleccionó hechos comerciales verificables para el cuerpo.");
-    if (requestedIds.length > 3) validationErrors.push("La propuesta seleccionó más de tres hechos para el cuerpo.");
-    if (validIds.length !== new Set(requestedIds).size) validationErrors.push("El cuerpo contiene identificadores de hechos no autorizados.");
-    const selectedFacts = validIds.map(id => facts.find(fact => fact.id === id));
-    if (!bodyMatchesVerifiedFacts(data?.cuerpo, selectedFacts)) {
-        validationErrors.push("El cuerpo no coincide exactamente con los textos de los hechos verificados seleccionados.");
-    }
-    const requestedCtaId = String(data?.llamadaAccionId || "");
-    const validCta = allowedCtas.some(cta => cta.id === requestedCtaId);
-    if (!validCta) validationErrors.push("La IA no seleccionó una llamada a la acción aprobada para esta categoría.");
-    const ctaId = validCta ? requestedCtaId : allowedCtas[0]?.id;
-    const bodyResult = buildCategoryContent(objective.category, hook, facts,
-        validIds.length ? validIds : [facts[0].id], ctaId, factsByCategory.get(objective.category).referral);
-    const aporte = String(data?.aporte || "").trim().slice(0, 600);
-    if (aporte.length < 20) validationErrors.push("La IA no explicó el aporte comercial.");
-    const proposal = { ...bodyResult, aporte: aporte.length >= 20 ? aporte : `Contenido comercial basado en hechos verificados para ${CATEGORY_NAMES[objective.category]}.` };
+    const openingFallback = checked.openingFallback;
+    const proposal = { ...checked.content, aporte: checked.aporte };
 
     const similar = await findRecentSimilarContent(proposal.body, db);
-    if (similar) validationErrors.push("El contenido es demasiado parecido a otra pieza comercial de los últimos 30 días.");
+    const validationErrors = similar ? ["El contenido es demasiado parecido a otra pieza comercial de los últimos 30 días."] : [];
 
     const loaded = factsByCategory.get(objective.category);
     const metadata = {
         policyVersion: POLICY_VERSION, category: objective.category, manualVersion: loaded.sourceVersion || null,
         facts: loaded.facts.filter(fact => proposal.factIds.includes(fact.id)),
+        generatedClaims: proposal.claims,
         referral: loaded.referral ? {
             enabled: true, rewardPct: Number(loaded.referral.config.reward_pct), maxRewardBRL: Number(loaded.referral.config.max_reward_brl),
             budgetBRL: loaded.referral.budget.cap, availableBRL: loaded.referral.budget.available,
@@ -437,14 +508,14 @@ async function runDaily({ db = pool, now = new Date(), marketerConfig = null, ma
         const reason = validationErrors.join(" ").slice(0, 600);
         await recordEvent(db, asset.id, "CONTENT_MARKETER_REJECTED", {
             policyVersion: POLICY_VERSION, category: objective.category, reason,
-        factsUsed: proposal.factIds, callToActionId: ctaId, status: "BORRADOR_PENDIENTE_REVISION"
+            factsUsed: proposal.factIds, status: "BORRADOR_PENDIENTE_REVISION"
         });
         return { status: "RECHAZADO", contentId: asset.id, category: objective.category, reason };
     }
 
     await recordEvent(db, asset.id, "CONTENT_MARKETER_VALIDATED", {
         policyVersion: POLICY_VERSION, category: objective.category, objective: objective.reason,
-        factsUsed: proposal.factIds, callToActionId: ctaId, revisionId: asset.revisionId, openingFallback,
+        factsUsed: proposal.factIds, revisionId: asset.revisionId, openingFallback,
         bodyHash: createHash("sha256").update(asset.cuerpo).digest("hex"),
         destinationId: destination.destinationId, timeZone: TIME_ZONE
     });
@@ -634,7 +705,7 @@ async function cancelPendingPromotions(db = pool, reason = "El marketero está p
 
 module.exports = {
     TIME_ZONE, GROUP, MAX_PROMOTIONS_PER_DAY, POLICY_VERSION, CATEGORY_NAMES, CATEGORY_CTAS, FACTS,
-    assertSafeHook, marketerSchema, bodyMatchesVerifiedFacts, buildPrompt, buildCategoryContent, loadCategoryFacts, selectObjective,
+    assertSafeHook, marketerSchema, claimMatchesVerifiedFact, validateGeneratedCampaign, buildPrompt, buildCategoryContent, loadCategoryFacts, selectObjective,
     hasPromoForDay, runDaily, validateBeforePublish, getSnapshot, setSettings, cancelPendingPromotions,
     isActiveReferralConfig, referralBudget, similarityTokens, tokenSimilarity, stableJson,
     getRecentComparableContent, summarizeRecentMessages, findRecentSimilarContent

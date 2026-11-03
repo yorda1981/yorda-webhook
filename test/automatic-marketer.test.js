@@ -6,9 +6,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const marketer = require("../src/services/director/automatic-marketer");
 
-test("hook comercial solo admite preguntas neutras y sin afirmaciones promocionales", () => {
+test("la apertura admite recursos creativos sin promesas ni cifras inventadas", () => {
     assert.equal(marketer.assertSafeHook("¿Quieres saber cómo funciona una cotización?"), "¿Quieres saber cómo funciona una cotización?");
-    assert.throws(() => marketer.assertSafeHook("¿Sabías que YORDA es la mejor opción?"), /pregunta neutral/);
+    assert.throws(() => marketer.assertSafeHook("¿Sabías que YORDA es la mejor opción?"), /promoción/);
+    assert.equal(marketer.assertSafeHook("Primero aclara lo que necesitas."), "Primero aclara lo que necesitas.");
     assert.throws(() => marketer.assertSafeHook("¿Quieres una tasa especial hoy?"), /promoción/);
     assert.equal(marketer.tokenSimilarity("Solicita una cotización para Cuba", "Solicita una cotización para Cuba"), 1);
     assert.ok(marketer.tokenSimilarity("Solicita una cotización para Cuba", "Pide una cotización para enviar a Cuba") > 0.2);
@@ -68,10 +69,12 @@ test("una categoría permitida genera, valida y programa una sola publicación f
         destinations: { getDefaultDestination: async () => ({ destinationId: 2, type: "WHATSAPP_GROUP", active: true, validatedAt: now }) },
         funnel: { obtenerResumen: async () => ({ sin_avance_observable_24h: 0 }) },
         llm: { completeJson: async request => {
-            assert.deepEqual(request.responseSchema.required, ["gancho", "cuerpo", "hechosUsados", "llamadaAccionId", "aporte"]);
+            assert.deepEqual(request.responseSchema.required, ["gancho", "puente", "afirmaciones", "llamadaAccion", "aporte"]);
             assert.match(request.user, /publicaciones recientes/i);
-            return { data: { gancho: "¿Quieres saber cuánto recibiría tu familia?", cuerpo: marketer.FACTS.captacion.find(f => f.id === "quote_choices").text,
-                hechosUsados: ["quote_choices"], llamadaAccionId: "request_quote", aporte: "Ayuda a conocer el resultado antes de decidir si continúa." } };
+            return { data: { gancho: "¿Quieres comparar con calma antes de enviar?",
+                puente: "A veces, tener claro lo que necesitas convierte una decisión grande en un paso más sencillo.",
+                afirmaciones: [{ hechoId: "quote_choices", texto: "Pide una cotización y revisa qué podría recibir tu familia antes de decidir." }],
+                llamadaAccion: "Cuéntanos cuánto estás pensando enviar", aporte: "Ayuda a conocer el resultado antes de decidir si continúa." } };
         } },
         library,
         scheduler: { schedulePublication: async input => { scheduled = input; promoToday = true; return { schedule: { scheduleId: 8 } }; } }
@@ -82,7 +85,8 @@ test("una categoría permitida genera, valida y programa una sola publicación f
     assert.equal(draft.origenSistema, "marketer-2026-10-23");
     assert.equal(scheduled.idempotencyKey, "marketer-2026-10-23");
     assert.equal(scheduled.programadaPara, "2026-10-23T21:00:00.000Z");
-    assert.match(draft.cuerpo, /Puedes pedir una cotización/);
+    assert.match(draft.cuerpo, /Pide una cotización y revisa qué podría recibir tu familia/);
+    assert.match(draft.cuerpo, /Cuéntanos cuánto estás pensando enviar por privado al bot oficial/);
     assert.equal(queries.some(x => x.params.includes("CONTENT_MARKETER_VALIDATED")), true);
 });
 
@@ -116,15 +120,16 @@ test("una apertura inválida usa fallback seguro y el contenido resultante aún 
         marketerConfig: { enabled: true, categories: ["captacion"], time: "18:00" } }, {
         destinations: { getDefaultDestination: async () => ({ destinationId: 2, type: "WHATSAPP_GROUP", active: true, validatedAt: now }) },
         funnel: { obtenerResumen: async () => ({ sin_avance_observable_24h: 0 }) },
-        llm: { completeJson: async () => ({ data: { gancho: "¿Sabías que garantizamos la mejor tasa hoy?",
-            cuerpo: marketer.FACTS.captacion.find(f => f.id === "quote_choices").text, hechosUsados: ["quote_choices"],
-            llamadaAccionId: "request_quote", aporte: "Permite conocer el resultado antes de decidir." } }) },
+        llm: { completeJson: async () => ({ data: { gancho: "¿YORDA garantiza la mejor tasa hoy?",
+            puente: "Una decisión informada puede sentirse más sencilla.",
+            afirmaciones: [{ hechoId: "quote_choices", texto: "Pide una cotización para saber qué recibiría tu familia antes de decidir." }],
+            llamadaAccion: "Solicita una cotización para tu caso", aporte: "Permite conocer el resultado antes de decidir." } }) },
         library,
         scheduler: { schedulePublication: async () => ({ schedule: { scheduleId: 8 } }) }
     });
     assert.equal(result.status, "PROGRAMADO");
-    assert.match(draft.cuerpo, /¿Quieres conocer mejor este proceso\?/);
-    assert.doesNotMatch(draft.cuerpo, /garantizamos|mejor tasa hoy/i);
+    assert.match(draft.cuerpo, /¿Ya sabes cuánto quieres enviar\?/);
+    assert.doesNotMatch(draft.cuerpo, /garantiza la mejor tasa hoy/i);
     assert.equal(events.some(event => event.openingFallback === true), true);
 });
 
@@ -172,23 +177,31 @@ test("el filtro de similitud usa publicaciones, estados inciertos y aprobadas pe
     assert.ok(await marketer.findRecentSimilarContent(body, approvedPending));
 });
 
-test("la propuesta completa solo puede ensamblar hechos y CTAs aprobados", async () => {
+test("las afirmaciones se pueden parafrasear con anclas verificadas; claims y CTA inventados se rechazan", async () => {
     const schema = marketer.marketerSchema(marketer.FACTS.captacion, "captacion");
-    assert.deepEqual(schema.properties.hechosUsados.items.enum, ["service", "quote_choices"]);
-    assert.equal(schema.properties.cuerpo.type, "string");
-    assert.deepEqual(schema.properties.llamadaAccionId.enum, ["request_quote", "ask_question"]);
+    assert.deepEqual(schema.properties.afirmaciones.items.properties.hechoId.enum, ["service", "quote_choices"]);
+    assert.equal(schema.properties.puente.type, "string");
+    assert.deepEqual(schema.required, ["gancho", "puente", "afirmaciones", "llamadaAccion", "aporte"]);
     assert.throws(() => marketer.assertSafeHook("¿Quieres una tasa especial con descuento hoy?"), /promoción/);
-    assert.throws(() => marketer.assertSafeHook("¿Quieres que garantizamos entrega inmediata?"), /promesa|neutral/);
-    assert.throws(() => marketer.buildCategoryContent("captacion", "¿Quieres saber más del proceso?", marketer.FACTS.captacion,
-        ["hecho_inventado"], "request_quote"), /hechos verificables/);
-    assert.throws(() => marketer.buildCategoryContent("captacion", "¿Quieres saber más del proceso?", marketer.FACTS.captacion,
-        ["quote_choices"], "cta_inventada"), /llamada a la acción aprobada/);
-    const valid = marketer.buildCategoryContent("captacion", "¿Quieres saber cuánto recibiría tu familia?", marketer.FACTS.captacion,
-        ["quote_choices"], "request_quote");
-    assert.match(valid.body, /Puedes pedir una cotización para saber cuánto recibiría tu familia antes de decidir si continúas\./);
-    assert.doesNotMatch(valid.body, /R\$\s*\d|descuento|garantizamos|entrega inmediata/i);
-    assert.equal(marketer.bodyMatchesVerifiedFacts(marketer.FACTS.captacion[1].text, [marketer.FACTS.captacion[1]]), true);
-    assert.equal(marketer.bodyMatchesVerifiedFacts(`${marketer.FACTS.captacion[1].text} La tasa es la mejor.`, [marketer.FACTS.captacion[1]]), false);
+    assert.throws(() => marketer.assertSafeHook("¿YORDA garantiza entrega inmediata?"), /promoción/);
+    const fact = marketer.FACTS.captacion.find(item => item.id === "quote_choices");
+    assert.equal(marketer.claimMatchesVerifiedFact("Solicita una cotización y revisa qué podría recibir tu familia antes de elegir.", fact), true);
+    assert.equal(marketer.claimMatchesVerifiedFact("YORDA te paga al instante y con la mejor tasa.", fact), false);
+    assert.throws(() => marketer.buildCategoryContent("opciones-recepcion", "¿Qué necesitas para tu destinatario?",
+        "La flexibilidad te permite recibir el dinero como prefieras.",
+        [{ hechoId: "mode_1", texto: "La configuración contempla recibir CUP mediante tarjeta." }],
+        [{ id: "mode_1", text: "La configuración actual contempla CUP a tarjeta." }],
+        "Pregunta qué modalidad puedes cotizar"), /texto creativo incluye una afirmación comercial/);
+    const valid = marketer.buildCategoryContent("captacion", "¿Y tienes claro cuánto quieres enviar?",
+        "A veces, una buena decisión empieza por ordenar las ideas.",
+        [{ hechoId: "quote_choices", texto: "Pide una cotización y mira qué podría recibir tu familia antes de decidir." }],
+        marketer.FACTS.captacion, "Cuéntanos cuánto estás pensando enviar");
+    assert.match(valid.body, /mira qué podría recibir tu familia/);
+    assert.match(valid.body, /Cuéntanos cuánto estás pensando enviar por privado al bot oficial de YORDA/);
+    assert.throws(() => marketer.buildCategoryContent("captacion", "¿Listo para decidir?",
+        "A veces, una buena decisión empieza por ordenar las ideas.",
+        [{ hechoId: "inventado", texto: "YORDA garantiza entregar el dinero en minutos." }],
+        marketer.FACTS.captacion, "Haz clic para ganar un descuento"), /hechos verificables suficientes/);
 
     const rates = await marketer.loadCategoryFacts("opciones-recepcion", { query: async () => ({ rows: [{ brl_0: 178, usd1: 5.5, usd2: 5.5, mlc: 5, efectivo: 120 }] }) });
     assert.equal(rates.available, true);
@@ -214,15 +227,15 @@ test("seis ejemplos simulados producen mensajes distintos con las reglas comerci
     } });
     const reception = await marketer.loadCategoryFacts("opciones-recepcion", { query: async () => ({ rows: [{ brl_0: 178, usd1: 5.5, usd2: 5.5, mlc: 5, efectivo: 120 }] }) });
     const examples = [
-        ["como-utilizar-yorda", "¿Te gustaría conocer los pasos antes de empezar?", marketer.FACTS["como-utilizar-yorda"], ["quote_amount", "quote_accept"], "ask_steps", {}],
-        ["captacion", "¿Quieres saber cuánto recibiría tu familia antes de decidir?", marketer.FACTS.captacion, ["service", "quote_choices"], "request_quote", {}],
-        ["referidos", "¿Tienes dudas sobre cómo recomendar YORDA?", referral.facts, ["share_personal_link"], "request_link", referral.referral],
-        ["preguntas-frecuentes", "¿Sabes cómo se revisa un comprobante?", marketer.FACTS["preguntas-frecuentes"], ["proof_review", "pix_steps"], "ask_question", {}],
-        ["confianza", "¿Te interesa conocer cómo se informa el estado de una operación?", marketer.FACTS.confianza, ["operation_updates", "human_help"], "ask_process", {}],
-        ["opciones-recepcion", "¿Necesitas revisar qué modalidad está disponible?", reception.facts, reception.facts.slice(0, 3).map(fact => fact.id), "ask_modes", {}]
+        ["como-utilizar-yorda", "¿Quieres resolverlo sin dar vueltas?", "A veces, el primer paso es poner en claro lo que necesitas.", [{ hechoId: "quote_amount", texto: "Dile al bot cuánto quieres enviar para solicitar la cotización." }], "Consulta al bot cómo iniciar tu cotización", marketer.FACTS["como-utilizar-yorda"], {}],
+        ["captacion", "¿Y si primero averiguas qué recibiría tu familia?", "Decidir con más claridad puede empezar con una pregunta sencilla.", [{ hechoId: "quote_choices", texto: "Solicita una cotización y mira qué podría recibir tu familia antes de decidir." }], "Cuéntanos cuánto estás pensando enviar", marketer.FACTS.captacion, {}],
+        ["referidos", "Una recomendación puede abrir una nueva conversación.", "A veces, una conversación cercana abre espacio para compartir una idea.", [{ hechoId: "share_personal_link", texto: "Solicita al bot tu enlace personal y compártelo con alguien nuevo." }], "Pide tu enlace personal para recomendar YORDA", referral.facts, referral.referral],
+        ["preguntas-frecuentes", "¿Qué pasa después de enviar un comprobante?", "Entender cada paso ayuda a saber qué esperar del proceso.", [{ hechoId: "proof_review", texto: "El comprobante lo revisa una persona; recibirlo todavía no confirma el pago." }], "Pregunta al bot cómo se revisa un comprobante", marketer.FACTS["preguntas-frecuentes"], {}],
+        ["confianza", "La claridad también forma parte de una buena experiencia.", "Poder seguir cada etapa ayuda a tomar decisiones con más información.", [{ hechoId: "operation_updates", texto: "El bot te informa si la operación se confirma, completa o cancela." }], "Consulta cómo puedes conocer el estado de tu operación", marketer.FACTS.confianza, {}],
+        ["opciones-recepcion", "¿Qué buscas para quien recibe?", "Antes de avanzar, vale la pena consultar qué alternativa corresponde a tu caso.", [{ hechoId: reception.facts[0].id, texto: "La configuración contempla recibir CUP mediante tarjeta." }], "Pregunta qué modalidad puedes cotizar", reception.facts, {}]
     ];
-    const messages = examples.map(([category, hook, facts, ids, cta, extra]) =>
-        marketer.buildCategoryContent(category, hook, facts, ids, cta, extra).body);
+    const messages = examples.map(([category, hook, bridge, claims, cta, facts, extra]) =>
+        marketer.buildCategoryContent(category, hook, bridge, claims, facts, cta, extra).body);
     assert.equal(new Set(messages).size, 6);
     for (const message of messages) assert.ok(message.length >= 180 && message.length <= 1500);
 });
