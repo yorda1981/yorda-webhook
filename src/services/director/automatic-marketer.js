@@ -25,6 +25,35 @@ const CATEGORY_NAMES = Object.freeze({
     "opciones-recepcion": "Opciones de recepción"
 });
 
+// CTAs aprobadas por código. La IA solo selecciona un identificador y nunca
+// puede inventar condiciones, tasas, descuentos o destinos de contacto.
+const CATEGORY_CTAS = Object.freeze({
+    "como-utilizar-yorda": [
+        { id: "ask_steps", text: "Si quieres revisar algún paso, escríbenos por privado al bot oficial de YORDA." },
+        { id: "start_quote", text: "Cuando quieras empezar, pide una cotización por privado al bot oficial de YORDA." }
+    ],
+    captacion: [
+        { id: "request_quote", text: "Pide una cotización por privado al bot oficial de YORDA para conocer tu caso." },
+        { id: "ask_question", text: "Si tienes una duda, consúltanos por privado en el bot oficial de YORDA." }
+    ],
+    referidos: [
+        { id: "request_link", text: "Pide en privado al bot tu enlace personal para compartirlo." },
+        { id: "ask_referral", text: "Consulta al bot oficial cómo funciona tu enlace de referido." }
+    ],
+    "preguntas-frecuentes": [
+        { id: "ask_question", text: "Si quieres aclarar algo, escríbenos por privado al bot oficial de YORDA." },
+        { id: "request_quote", text: "Puedes pedir una cotización por privado al bot oficial de YORDA." }
+    ],
+    confianza: [
+        { id: "ask_process", text: "Si quieres conocer un paso del proceso, consúltanos por privado." },
+        { id: "request_quote", text: "Cuando quieras consultar tu caso, pide una cotización al bot oficial." }
+    ],
+    "opciones-recepcion": [
+        { id: "ask_modes", text: "Escríbenos por privado y pregunta qué modalidad está disponible para tu caso." },
+        { id: "request_quote", text: "Pide una cotización al bot oficial para revisar las opciones vigentes." }
+    ]
+});
+
 const FACTS = Object.freeze({
     "como-utilizar-yorda": [
         { id: "quote_amount", text: "Puedes pedir una cotización escribiendo al bot el monto que quieres enviar; también puedes decir que quieres enviar y el bot te preguntará el monto." },
@@ -102,49 +131,93 @@ function stableJson(value) {
     return JSON.stringify(value);
 }
 
-async function findRecentSimilarContent(body, db) {
-    const recent = await db.query(`SELECT cr.cuerpo FROM content_items ci
-        JOIN LATERAL (SELECT cuerpo FROM content_revisions WHERE content_item_id=ci.id ORDER BY numero DESC LIMIT 1) cr ON TRUE
-        WHERE ci.grupo=$1 AND ci.creado_at>=NOW()-INTERVAL '30 days'`, [GROUP]);
-    return recent.rows.find(row => tokenSimilarity(body, row.cuerpo) >= 0.62) || null;
+async function getRecentComparableContent(db) {
+    const recent = await db.query(`
+        SELECT comparable.categoria, comparable.enfoque, comparable.cuerpo, comparable.relevante_at
+        FROM (
+            SELECT ci.categoria, ci.impacto->>'objetivo' AS enfoque, cp.cuerpo_renderizado AS cuerpo,
+                   cp.publicada_at AS relevante_at
+            FROM content_publications cp
+            JOIN content_items ci ON ci.id=cp.content_item_id
+            WHERE ci.grupo=$1 AND cp.estado='PUBLICADA'
+              AND cp.publicada_at>=NOW()-INTERVAL '30 days'
+            UNION ALL
+            SELECT ci.categoria, ci.impacto->>'objetivo' AS enfoque, cp.cuerpo_renderizado AS cuerpo,
+                   cp.iniciada_at AS relevante_at
+            FROM content_publications cp
+            JOIN content_items ci ON ci.id=cp.content_item_id
+            WHERE ci.grupo=$1 AND cp.estado IN ('PUBLICANDO','AMBIGUA')
+              AND cp.iniciada_at>=NOW()-INTERVAL '30 days'
+            UNION ALL
+            SELECT ci.categoria, ci.impacto->>'objetivo' AS enfoque, cr.cuerpo,
+                   cs.programada_para AS relevante_at
+            FROM content_schedules cs
+            JOIN content_items ci ON ci.id=cs.content_item_id
+            JOIN LATERAL (SELECT cuerpo FROM content_revisions WHERE content_item_id=ci.id ORDER BY numero DESC LIMIT 1) cr ON TRUE
+            WHERE ci.grupo=$1 AND ci.estado='ACTIVO' AND cs.estado IN ('PENDIENTE','EJECUTANDO')
+        ) comparable
+        ORDER BY comparable.relevante_at DESC NULLS LAST`, [GROUP]);
+    return recent.rows;
 }
 
-function marketerSchema(facts) {
+async function findRecentSimilarContent(body, db) {
+    const recent = await getRecentComparableContent(db);
+    return recent.find(row => tokenSimilarity(body, row.cuerpo) >= 0.62) || null;
+}
+
+function marketerSchema(facts, category) {
     return {
         type: "object", additionalProperties: false,
         properties: {
             gancho: { type: "string" },
+            cuerpo: { type: "string" },
             hechosUsados: { type: "array", items: { type: "string", enum: facts.map(fact => fact.id) } },
+            llamadaAccionId: { type: "string", enum: (CATEGORY_CTAS[category] || []).map(cta => cta.id) },
             aporte: { type: "string" }
         },
-        required: ["gancho", "hechosUsados", "aporte"]
+        required: ["gancho", "cuerpo", "hechosUsados", "llamadaAccionId", "aporte"]
     };
 }
 
-function buildPrompt(category, facts, objective) {
+function bodyMatchesVerifiedFacts(body, selectedFacts) {
+    const normalize = value => String(value || "").trim().replace(/\s+/g, " ");
+    const expected = (selectedFacts || []).map(fact => fact.text).join("\n\n");
+    return Boolean(expected) && normalize(body) === normalize(expected);
+}
+
+function summarizeRecentMessages(recent = []) {
+    return recent.slice(0, 6).map(item => {
+        const blocks = String(item.cuerpo || "").split(/\n\s*\n/).map(part => part.trim()).filter(Boolean);
+        return { categoria: item.categoria || "sin categoría", enfoque: item.enfoque || "", apertura: blocks[1] || "", llamadaAccion: blocks.at(-1) || "" };
+    }).filter(item => item.apertura || item.llamadaAccion);
+}
+
+function buildPrompt(category, facts, objective, recent = []) {
+    const ctas = CATEGORY_CTAS[category] || [];
     return [
         `Categoría autorizada: ${CATEGORY_NAMES[category]}.`,
         `Objetivo comercial respaldado: ${objective.reason}.`,
-        "Crea una apertura variada en forma de pregunta (15–150 caracteres) y elige entre uno y tres hechos usando únicamente sus identificadores.",
-        "La apertura no puede afirmar hechos, incluir cifras, tasas, monedas, links, descuentos, garantías, urgencia ni testimonios. El código añadirá literalmente los hechos y la llamada a la acción.",
-        "No escribas el texto completo de la publicación. No añadas condiciones ni ventajas. Explica brevemente el aporte comercial.",
-        `HECHOS VERIFICADOS: ${JSON.stringify(facts.map(({ id, text }) => ({ id, text })))}`
+        "Propón una publicación completa: apertura, cuerpo y llamada a la acción. La apertura debe ser una pregunta neutral. Selecciona de uno a tres IDs de hechos verificados y devuelve en cuerpo exactamente sus textos, en ese orden, separados por una línea en blanco. No parafrasees ni añadas frases. Para la llamada a la acción, elige un ID aprobado.",
+        "No añadas afirmaciones, condiciones, tasas, importes, descuentos, comisiones, plazos, garantías, urgencia, enlaces ni testimonios. No inventes datos. El cuerpo debe coincidir exactamente con los hechos seleccionados.",
+        `LLAMADAS A LA ACCIÓN PERMITIDAS: ${JSON.stringify(ctas)}`,
+        `PUBLICACIONES RECIENTES (no repitas categoría, enfoque, apertura ni CTA): ${JSON.stringify(summarizeRecentMessages(recent))}`,
+        `HECHOS VERIFICADOS PARA EL CUERPO: ${JSON.stringify(facts.map(({ id, text }) => ({ id, text })))}`
     ].join("\n");
 }
 
-function buildCategoryContent(category, hook, facts, selectedIds, extra = {}) {
+function buildCategoryContent(category, hook, facts, selectedIds, ctaId, extra = {}) {
     const selected = [...new Set(selectedIds)].map(id => facts.find(fact => fact.id === id)).filter(Boolean);
     if (!selected.length || selected.length > 3) throw marketerError("La IA no seleccionó hechos verificables suficientes.", 422);
+    const cta = (CATEGORY_CTAS[category] || []).find(item => item.id === ctaId);
+    if (!cta) throw marketerError("La IA no seleccionó una llamada a la acción aprobada.", 422);
     const lines = [`*${CATEGORY_NAMES[category]}*`, hook, ...selected.map(fact => fact.text)];
     if (category === "referidos") {
         const { config, budget } = extra;
         if (!config || budget.available < Number(config.max_reward_brl || 0)) throw marketerError("El programa de referidos no tiene presupuesto suficiente para admitir otra participación.", 409);
         const expiry = new Intl.DateTimeFormat("es-BR", { dateStyle: "short", timeZone: TIME_ZONE }).format(new Date(config.expires_at));
         lines.push(`Recompensa configurada: ${Number(config.reward_pct)} % de la primera remesa válida del referido, con un máximo de R$ ${Number(config.max_reward_brl).toFixed(2)}. Programa vigente hasta ${expiry}, sujeto al presupuesto disponible y a la validación de la operación.`);
-        lines.push("Pide al bot tu enlace personal para compartirlo.");
-    } else {
-        lines.push("¿Quieres consultar una cotización o resolver una duda? Escríbenos por privado al bot oficial de YORDA.");
     }
+    lines.push(cta.text);
     const body = lines.join("\n\n");
     if (body.length < 180 || body.length > 1500) throw marketerError("La publicación queda fuera del rango de longitud permitido.", 422);
     if (/https?:\/\/|www\.|wa\.me|\+\d{5,}/i.test(body)) throw marketerError("La publicación contiene un enlace o teléfono no validado.", 422);
@@ -207,18 +280,37 @@ async function hasPromoForDay(db, date) {
 
 async function selectObjective(db, available, now, dependencies = {}) {
     const funnel = await (dependencies.funnel || commercialFunnel).obtenerResumen(30, db).catch(() => ({}));
-    if (Number(funnel.sin_avance_observable_24h || 0) > 0) {
-        const preferred = ["preguntas-frecuentes", "como-utilizar-yorda"].find(category => available.includes(category));
-        if (preferred) return { category: preferred, reason: `${funnel.sin_avance_observable_24h} cotización(es) sin avance observable durante 24 horas; se prioriza aclarar el siguiente paso sin contactar clientes.` };
+    const history = dependencies.recentContent || await getRecentComparableContent(db);
+    if (!available.length) return null;
+
+    // Equilibra los últimos turnos entre las categorías que realmente pueden
+    // publicarse. Los borradores descartados no cuentan como exposición ni
+    // alteran la rotación. La señal del embudo solo decide entre categorías
+    // con uso igualmente bajo: no fija FAQ como prioridad diaria permanente.
+    const window = history.slice(0, Math.max(available.length, 1));
+    const usage = new Map(available.map(category => [category, 0]));
+    const lastUsed = new Map();
+    for (const item of window) {
+        if (!usage.has(item.categoria)) continue;
+        usage.set(item.categoria, usage.get(item.categoria) + 1);
+        if (!lastUsed.has(item.categoria)) lastUsed.set(item.categoria, new Date(item.relevante_at || 0).getTime());
     }
-    const recent = await db.query(`
-        SELECT categoria, MAX(creado_at) AS ultimo
-        FROM content_items WHERE grupo = $1 AND creado_at >= NOW() - INTERVAL '30 days'
-        GROUP BY categoria
-    `, [GROUP]);
-    const last = new Map(recent.rows.map(row => [row.categoria, new Date(row.ultimo).getTime()]));
-    const category = [...available].sort((a, b) => (last.get(a) || 0) - (last.get(b) || 0) || a.localeCompare(b))[0];
-    return category ? { category, reason: "Rotación por menor uso reciente entre categorías comerciales disponibles; no existe evidencia suficiente para atribuir conversiones a una categoría." } : null;
+    const leastUsedCount = Math.min(...usage.values());
+    const leastUsed = available.filter(category => usage.get(category) === leastUsedCount);
+    const hasQuoteSignal = Number(funnel.sin_avance_observable_24h || 0) > 0;
+    const preferred = hasQuoteSignal
+        ? ["preguntas-frecuentes", "como-utilizar-yorda"].find(category => leastUsed.includes(category))
+        : null;
+    const order = new Map(directorConfig.MARKETER_CATEGORIES.map((category, index) => [category, index]));
+    const category = preferred || leastUsed.sort((a, b) =>
+        (lastUsed.get(a) || 0) - (lastUsed.get(b) || 0) || (order.get(a) ?? 99) - (order.get(b) ?? 99)
+    )[0];
+    const reason = preferred
+        ? `${funnel.sin_avance_observable_24h} cotización(es) sin avance observable en 24 horas; se prioriza aclarar el siguiente paso dentro de la rotación equilibrada.`
+        : hasQuoteSignal
+            ? `Rotación comercial: ${category} es una de las categorías menos expuestas recientemente; la señal de ${funnel.sin_avance_observable_24h} cotización(es) sin avance se conserva sin repetir la categoría más reciente.`
+            : `Rotación comercial equilibrada: ${category} es una de las categorías menos expuestas en publicaciones reales o programadas.`;
+    return { category, reason };
 }
 
 async function recordEvent(db, contentId, eventType, data, actor = "marketer_policy") {
@@ -248,18 +340,20 @@ async function runDaily({ db = pool, now = new Date(), marketerConfig = null, ma
         if (loaded.available) factsByCategory.set(category, loaded);
     }
     if (!factsByCategory.size) return { status: "SIN_PUBLICACION", reason: "Ninguna categoría habilitada tiene hechos comerciales verificables ahora." };
-    const objective = await selectObjective(db, [...factsByCategory.keys()], now, dependencies);
+    const recentContent = await getRecentComparableContent(db);
+    const objective = await selectObjective(db, [...factsByCategory.keys()], now, { ...dependencies, recentContent });
     if (!objective) return { status: "SIN_PUBLICACION", reason: "No hay objetivo editorial disponible." };
 
     const facts = factsByCategory.get(objective.category).facts;
+    const allowedCtas = CATEGORY_CTAS[objective.category] || [];
     const llm = dependencies.llm || llmGateway;
     let data;
     try {
         ({ data } = await llm.completeJson({
-            tarea: "redaccion", system: "Eres el redactor comercial de YORDA. Solo puedes crear una apertura interrogativa y seleccionar hechos por ID. No apruebas ni publicas contenido.",
-            user: buildPrompt(objective.category, facts, objective), temperature: 0.4,
-            contextMetrics: { marketerCategory: objective.category, verifiedFacts: facts.length, clientRows: 0, operationRows: 0, fullConversationMessages: 0 },
-            responseSchema: marketerSchema(facts)
+            tarea: "redaccion", system: "Eres el responsable creativo de una publicación comercial de YORDA. Propón apertura, cuerpo y llamada a la acción, pero limita el cuerpo a IDs de hechos verificados y la llamada a acción a un ID aprobado. No decides condiciones comerciales, no apruebas ni publicas.",
+            user: buildPrompt(objective.category, facts, objective, recentContent), temperature: 0.4,
+            contextMetrics: { marketerCategory: objective.category, verifiedFacts: facts.length, recentPublishedMessages: Math.min(recentContent.length, 6), clientRows: 0, operationRows: 0, fullConversationMessages: 0 },
+            responseSchema: marketerSchema(facts, objective.category)
         }));
     } catch (error) {
         return { status: "RECHAZADO", category: objective.category, code: error.code || "MARKETER_GENERATION_FAILED",
@@ -280,9 +374,19 @@ async function runDaily({ db = pool, now = new Date(), marketerConfig = null, ma
     }
     const requestedIds = Array.isArray(data?.hechosUsados) ? data.hechosUsados : [];
     const validIds = [...new Set(requestedIds)].filter(id => facts.some(fact => fact.id === id)).slice(0, 3);
-    if (!validIds.length) validationErrors.push("La IA no seleccionó hechos comerciales verificables.");
-    if (requestedIds.length > 3) validationErrors.push("La propuesta seleccionó más de tres hechos.");
-    const bodyResult = buildCategoryContent(objective.category, hook, facts, validIds.length ? validIds : [facts[0].id], factsByCategory.get(objective.category).referral);
+    if (!validIds.length) validationErrors.push("La IA no seleccionó hechos comerciales verificables para el cuerpo.");
+    if (requestedIds.length > 3) validationErrors.push("La propuesta seleccionó más de tres hechos para el cuerpo.");
+    if (validIds.length !== new Set(requestedIds).size) validationErrors.push("El cuerpo contiene identificadores de hechos no autorizados.");
+    const selectedFacts = validIds.map(id => facts.find(fact => fact.id === id));
+    if (!bodyMatchesVerifiedFacts(data?.cuerpo, selectedFacts)) {
+        validationErrors.push("El cuerpo no coincide exactamente con los textos de los hechos verificados seleccionados.");
+    }
+    const requestedCtaId = String(data?.llamadaAccionId || "");
+    const validCta = allowedCtas.some(cta => cta.id === requestedCtaId);
+    if (!validCta) validationErrors.push("La IA no seleccionó una llamada a la acción aprobada para esta categoría.");
+    const ctaId = validCta ? requestedCtaId : allowedCtas[0]?.id;
+    const bodyResult = buildCategoryContent(objective.category, hook, facts,
+        validIds.length ? validIds : [facts[0].id], ctaId, factsByCategory.get(objective.category).referral);
     const aporte = String(data?.aporte || "").trim().slice(0, 600);
     if (aporte.length < 20) validationErrors.push("La IA no explicó el aporte comercial.");
     const proposal = { ...bodyResult, aporte: aporte.length >= 20 ? aporte : `Contenido comercial basado en hechos verificados para ${CATEGORY_NAMES[objective.category]}.` };
@@ -333,14 +437,14 @@ async function runDaily({ db = pool, now = new Date(), marketerConfig = null, ma
         const reason = validationErrors.join(" ").slice(0, 600);
         await recordEvent(db, asset.id, "CONTENT_MARKETER_REJECTED", {
             policyVersion: POLICY_VERSION, category: objective.category, reason,
-            factsUsed: proposal.factIds, status: "BORRADOR_PENDIENTE_REVISION"
+        factsUsed: proposal.factIds, callToActionId: ctaId, status: "BORRADOR_PENDIENTE_REVISION"
         });
         return { status: "RECHAZADO", contentId: asset.id, category: objective.category, reason };
     }
 
     await recordEvent(db, asset.id, "CONTENT_MARKETER_VALIDATED", {
         policyVersion: POLICY_VERSION, category: objective.category, objective: objective.reason,
-        factsUsed: proposal.factIds, revisionId: asset.revisionId, openingFallback,
+        factsUsed: proposal.factIds, callToActionId: ctaId, revisionId: asset.revisionId, openingFallback,
         bodyHash: createHash("sha256").update(asset.cuerpo).digest("hex"),
         destinationId: destination.destinationId, timeZone: TIME_ZONE
     });
@@ -529,8 +633,9 @@ async function cancelPendingPromotions(db = pool, reason = "El marketero está p
 }
 
 module.exports = {
-    TIME_ZONE, GROUP, MAX_PROMOTIONS_PER_DAY, POLICY_VERSION, CATEGORY_NAMES, FACTS,
-    assertSafeHook, marketerSchema, buildCategoryContent, loadCategoryFacts, selectObjective,
+    TIME_ZONE, GROUP, MAX_PROMOTIONS_PER_DAY, POLICY_VERSION, CATEGORY_NAMES, CATEGORY_CTAS, FACTS,
+    assertSafeHook, marketerSchema, bodyMatchesVerifiedFacts, buildPrompt, buildCategoryContent, loadCategoryFacts, selectObjective,
     hasPromoForDay, runDaily, validateBeforePublish, getSnapshot, setSettings, cancelPendingPromotions,
-    isActiveReferralConfig, referralBudget, similarityTokens, tokenSimilarity, stableJson, findRecentSimilarContent
+    isActiveReferralConfig, referralBudget, similarityTokens, tokenSimilarity, stableJson,
+    getRecentComparableContent, summarizeRecentMessages, findRecentSimilarContent
 };
