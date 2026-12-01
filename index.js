@@ -20,7 +20,7 @@ const entregasService = require("./src/services/entregas");
 const { esPedidoWeb, procesarPedidoWeb, crearEntregaManual, cotizarTransferenciaManual, crearTransferenciaManual } = require("./src/flows/pedido-web-flow");
 const { enviarSeguro, getAdminPhone, getPIXKey, getPIXHolder, getPIXBank, getPIXImage, limpiarSesion } = require("./src/flows/shared");
 const { yaFueProcesado, activarPausaHumana, enPausaHumana, obtenerPausaHumanaHasta, isNonConversationNotification, limpiarWebhookEventsViejos, reclamarAdjuntosDiferidos, conservarAdjuntoSiPausado, marcarAdjuntoDiferido, devolverAdjuntoACola } = require("./src/services/webhook-guard");
-const { verificarSecretoWebhook, validarPayloadWebhook } = require("./src/middleware/webhook-security");
+const { verificarSecretoWebhook, validarPayloadWebhook, describirWebhookAuth } = require("./src/middleware/webhook-security");
 const { conLockExclusivo } = require("./src/services/job-lock");
 const { log } = require("./src/utils/structured-logger");
 const { saoPauloLocalAUTC } = require("./src/utils/timezone");
@@ -1070,7 +1070,10 @@ app.get("/api/pix-info", (req, res) => {
 
 app.get("/", (req, res) => res.send("YordaBot Online ✅"));
 
-app.listen(PORT, () => console.log(`🚀 Servidor en puerto ${PORT}`));
+app.listen(PORT, () => {
+    console.log(`🚀 Servidor en puerto ${PORT}`);
+    console.log(describirWebhookAuth());
+});
 
 // Los adjuntos recibidos mientras el operador tiene la conversación pausada
 // se recuperan solo después del vencimiento de esa pausa. El reclamo ocurre

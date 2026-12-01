@@ -21,13 +21,20 @@ const { log } = require("../utils/structured-logger");
 // una URL arbitraria admite este patrón, sin depender de nada que Z-API
 // tenga que soportar especialmente.
 //
-// Activación en 2 pasos, deliberadamente separados para no romper producción:
-//   1) Configurar WEBHOOK_SHARED_SECRET en las variables de Railway.
-//   2) Actualizar la URL del webhook en el panel de Z-API a:
-//        https://<host>/webhook?secret=<el mismo valor>
-// Mientras WEBHOOK_SHARED_SECRET no esté configurada, este middleware no
-// hace nada — el webhook sigue funcionando exactamente como hoy.
+// Activación en 3 pasos, sin cortar mensajes legítimos:
+//   1) Railway: WEBHOOK_SHARED_SECRET=<valor> y WEBHOOK_AUTH_MODE=report.
+//      Nada se rechaza; cada request sin el secreto correcto se registra
+//      como WEBHOOK_AUTH_REPORT (sin el valor recibido).
+//   2) Panel de Z-API: todas las URLs de webhook (recibir, enviar, estado,
+//      conexión) -> https://<host>/webhook?secret=<el mismo valor>.
+//      Esperar a que los logs no muestren WEBHOOK_AUTH_REPORT de tráfico real.
+//   3) Railway: WEBHOOK_AUTH_MODE=enforce -> 401 para todo lo no autorizado.
+// Modos (WEBHOOK_AUTH_MODE): off | report | enforce. Sin valor: enforce si
+// hay secreto, off si no (comportamiento anterior). enforce SIN secreto
+// rechaza todo: un error de configuración nunca deja el webhook abierto.
 // ─────────────────────────────────────────
+
+const MODOS = new Set(["off", "report", "enforce"]);
 
 function compararSeguro(a, b) {
     const bufA = Buffer.from(String(a));
@@ -36,20 +43,45 @@ function compararSeguro(a, b) {
     return crypto.timingSafeEqual(bufA, bufB);
 }
 
+// Compara digests de igual largo: no filtra la longitud del secreto.
+function secretoCoincide(recibido, esperado) {
+    if (typeof recibido !== "string" || !recibido || !esperado) return false;
+    const h = (v) => crypto.createHash("sha256").update(String(v)).digest();
+    return crypto.timingSafeEqual(h(recibido), h(esperado));
+}
+
+function configuracionWebhookAuth(env = process.env) {
+    const secreto = env.WEBHOOK_SHARED_SECRET || "";
+    const pedido = String(env.WEBHOOK_AUTH_MODE || "").trim().toLowerCase();
+    const modo = MODOS.has(pedido) ? pedido : (secreto ? "enforce" : "off");
+    return { secreto, modo, modoInvalido: Boolean(pedido) && !MODOS.has(pedido) };
+}
+
+// Una línea al arrancar; nunca imprime el secreto.
+function describirWebhookAuth(env = process.env) {
+    const { secreto, modo, modoInvalido } = configuracionWebhookAuth(env);
+    if (modoInvalido) return `⚠️ WEBHOOK_AUTH_MODE inválido; se usa "${modo}"`;
+    if (modo === "enforce" && !secreto) return "❌ Webhook en enforce SIN WEBHOOK_SHARED_SECRET: se rechaza todo";
+    if (modo === "off") return "⚠️ Webhook SIN autenticación (configura WEBHOOK_SHARED_SECRET)";
+    return `🔐 Webhook autenticado (modo ${modo})`;
+}
+
 function verificarSecretoWebhook(req, res, next) {
-    const secretoEsperado = process.env.WEBHOOK_SHARED_SECRET;
+    const { secreto, modo } = configuracionWebhookAuth();
+    if (modo === "off") return next();
 
-    // No configurada todavía -> no-op total (compatibilidad hacia atrás,
-    // ver comentario de arriba). Se loggea una sola vez al arrancar el
-    // proceso, no en cada request, para no ensuciar los logs.
-    if (!secretoEsperado) return next();
+    const recibido = req.query?.secret ?? req.get?.("x-webhook-secret");
+    // Que ningún código posterior pueda registrar el secreto.
+    if (req.query && "secret" in req.query) delete req.query.secret;
 
-    const recibido = req.query?.secret;
-    if (typeof recibido === "string" && compararSeguro(recibido, secretoEsperado)) {
+    if (secretoCoincide(recibido, secreto)) return next();
+
+    const motivo = !secreto ? "secreto_no_configurado" : (recibido ? "secreto_invalido" : "secreto_ausente");
+    if (modo === "report") {
+        log("WEBHOOK_AUTH_REPORT", { motivo });
         return next();
     }
-
-    log("WEBHOOK_REJECTED", { motivo: "secreto_invalido" });
+    log("WEBHOOK_REJECTED", { motivo });
     return res.status(401).json({ error: "No autorizado" });
 }
 
@@ -66,4 +98,4 @@ function validarPayloadWebhook(req, res, next) {
     next();
 }
 
-module.exports = { verificarSecretoWebhook, validarPayloadWebhook, compararSeguro };
+module.exports = { verificarSecretoWebhook, validarPayloadWebhook, compararSeguro, configuracionWebhookAuth, describirWebhookAuth };
