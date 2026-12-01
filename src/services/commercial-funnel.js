@@ -108,7 +108,7 @@ async function obtenerResumen(dias = 30, db = pool) {
         COUNT(*) FILTER (WHERE q.pix_provider_last_status IN ('PARTIAL','FAILED','UNKNOWN'))::int AS pix_resultado_no_confirmado,
         COUNT(*) FILTER (WHERE q.receipt_received_at IS NOT NULL)::int AS comprobantes,
         COUNT(o.id)::int AS operaciones_creadas,
-        COUNT(o.id) FILTER (WHERE o.confirmed_at IS NOT NULL AND o.status IN ('confirmada','completada'))::int AS operaciones_confirmadas,
+        COUNT(o.id) FILTER (WHERE o.confirmed_at IS NOT NULL AND o.status IN ('confirmada','completada','cerrada_administrativa'))::int AS operaciones_confirmadas,
         COUNT(o.id) FILTER (WHERE o.status='completada' AND o.completed_at IS NOT NULL AND o.completed_at >= o.confirmed_at)::int AS completadas,
         COUNT(o.id) FILTER (WHERE o.status='cancelada' OR o.cancelada_at IS NOT NULL)::int AS canceladas,
         COUNT(*) FILTER (WHERE q.created_at < NOW()-INTERVAL '24 hours'

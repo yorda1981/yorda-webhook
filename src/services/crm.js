@@ -164,7 +164,7 @@ async function verificarYMarcarFrecuente(phone) {
         const r = await pool.query(`
             SELECT COUNT(*) AS total
             FROM operations
-            WHERE phone = $1 AND status IN ('confirmada','completada')
+            WHERE phone = $1 AND status IN ('confirmada','completada','cerrada_administrativa')
         `, [phone]);
         const total = Number(r.rows[0]?.total || 0);
         if (total >= 3) {
@@ -202,7 +202,7 @@ async function recalcularNivelVipUno(phone) {
                 COALESCE((
                     SELECT SUM(o.monto) FROM operations o
                     WHERE o.phone = c.phone
-                      AND o.status IN ('confirmada','completada')
+                      AND o.status IN ('confirmada','completada','cerrada_administrativa')
                       AND o.created_at > NOW() - INTERVAL '365 days'
                 ), 0) AS total,
                 rt.umbral_vip_1, rt.umbral_vip_2, rt.umbral_vip_3
@@ -257,7 +257,7 @@ async function recalcularNivelesVip() {
                 LEFT JOIN (
                     SELECT phone, SUM(monto) AS total
                     FROM operations
-                    WHERE status IN ('confirmada','completada')
+                    WHERE status IN ('confirmada','completada','cerrada_administrativa')
                       AND created_at > NOW() - INTERVAL '365 days'
                     GROUP BY phone
                 ) op ON op.phone = cu.phone
@@ -525,7 +525,7 @@ async function obtenerEstadisticasCRM(dias) {
                                AND o.created_at >= c.created_at
                                AND o.confirmed_at IS NOT NULL
                                AND o.confirmed_at >= o.created_at
-                               AND o.status IN ('confirmada','completada')
+                               AND o.status IN ('confirmada','completada','cerrada_administrativa')
                          )) AS confirmado,
                         (c.fecha_cotizacion IS NOT NULL
                          AND c.fecha_cotizacion >= c.created_at
@@ -641,7 +641,7 @@ async function migrarColumnasCRM() {
             SET estado_crm = 'completado'
             WHERE estado_crm IS NULL
               AND phone IN (
-                  SELECT DISTINCT phone FROM operations WHERE status IN ('confirmada','completada')
+                  SELECT DISTINCT phone FROM operations WHERE status IN ('confirmada','completada','cerrada_administrativa')
               )
         `);
         await pool.query(`

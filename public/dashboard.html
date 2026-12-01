@@ -76,6 +76,7 @@
         .crm-estado.completada { background: rgba(74,222,128,.15); color: var(--green); }
         .crm-estado.expirada { background: rgba(148,163,184,.15); color: #94a3b8; }
         .crm-estado.cancelada { background: rgba(239,68,68,.15); color: #f87171; }
+        .crm-estado.cerrada_administrativa { background: rgba(148,163,184,.15); color: #cbd5e1; }
         .crm-tr-tabla .btn-cancelar-tr { padding: 4px 6px; font-size: 10px; margin-left: 4px; background: transparent; color: #f87171; border: 1px solid rgba(248,113,113,.45); border-radius: 6px; cursor: pointer; }
         .crm-tr-tabla .btn-cancelar-tr:disabled { opacity: .45; cursor: not-allowed; }
         .crm-tr-fila { transition: background .1s; }
@@ -228,6 +229,7 @@
                     <option value="completada">Completada</option>
                     <option value="expirada">Expirada</option>
                     <option value="cancelada">Cancelada</option>
+                    <option value="cerrada_administrativa">Cerrada administrativa</option>
                 </select>
                 <select class="campo-tm" id="crmTrMoneda" onchange="renderCrmTransferencias()">
                     <option value="">Moneda</option>
@@ -1681,7 +1683,7 @@
 
                 // Ranking
                 const tbodyCli = document.getElementById("clientesTable");
-                const confirmadas = operaciones.filter(o => o.status === "confirmada" || o.status === "completada");
+                const confirmadas = operaciones.filter(o => ["confirmada", "completada", "cerrada_administrativa"].includes(o.status));
                 const ranking = listaClientes.map(c => ({
                     ...c,
                     totalReal: confirmadas.filter(o => o.phone === c.phone).reduce((acc, o) => acc + Number(o.monto), 0)

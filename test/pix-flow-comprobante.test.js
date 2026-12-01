@@ -646,3 +646,13 @@ test("el staging de un comprobante nuevo registra cuándo se recibió (recibidoA
     const ts = Date.parse(mundo.customers.get("5511900040007").comprobante_datos?.recibidoAt);
     assert.ok(Number.isFinite(ts) && Math.abs(Date.now() - ts) < 60 * 1000);
 });
+
+test("comprobante de una operación cerrada administrativamente: se reconoce como ya procesado, no crea otra", async (t) => {
+    const mundo = mockMundo(t);
+    mundo.operations.push({ id: 900, phone: "5511900040201", monto: 300, status: "cerrada_administrativa",
+        comprobante_e2e: DATOS_COMPLETOS.e2e, comprobante_transaccion_id: null });
+    mundo.customers.set("5511900040201", { phone: "5511900040201", ultimo_monto: 300, tipo_favorito: "brl_cup", tarjeta_frecuente: "1111222233334444" });
+    await procesarComprobante("5511900040201", "Cliente", await obtenerCliente("5511900040201"), DATOS_COMPLETOS, true);
+    assert.equal(mundo.operations.length, 1);
+    assert.match(mensajesEnviados[mensajesEnviados.length - 1].msg, /operación procesada/);
+});

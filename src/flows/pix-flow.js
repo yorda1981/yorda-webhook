@@ -199,7 +199,8 @@ async function _enviarPIXFinal(phone, cliente, esEs) {
 // señal real (confusión o intento indebido) que el admin debe poder
 // revisar, aun cuando el cliente que lo reenvía no se entera de nada.
 async function responderComprobanteDuplicado(phone, operacionExistente, esEs) {
-    const yaProcesada = operacionExistente.status === "confirmada" || operacionExistente.status === "completada";
+    // 'cerrada_administrativa': pago verificado, cerrada sin entrega comprobada.
+    const yaProcesada = ["confirmada", "completada", "cerrada_administrativa"].includes(operacionExistente.status);
     const m = yaProcesada
         ? (esEs ? "Este comprobante ya corresponde a una operación procesada. ✅" : "Este comprovante já corresponde a uma operação processada. ✅")
         : (esEs ? "Ya tengo ese comprobante registrado 👍 Sigue pendiente de revisión." : "Já tenho esse comprovante registrado 👍 Continua pendente de revisão.");

@@ -223,8 +223,8 @@ async function obtenerEstadisticas() {
     try {
         const result = await pool.query(`
             SELECT
-                COUNT(*) FILTER (WHERE status IN ('confirmada','completada')) AS total,
-                COALESCE(SUM(monto) FILTER (WHERE status IN ('confirmada','completada')), 0) AS volumen,
+                COUNT(*) FILTER (WHERE status IN ('confirmada','completada','cerrada_administrativa')) AS total,
+                COALESCE(SUM(monto) FILTER (WHERE status IN ('confirmada','completada','cerrada_administrativa')), 0) AS volumen,
                 COUNT(*) FILTER (WHERE status = 'pendiente') AS pendientes,
                 COUNT(*) FILTER (WHERE status = 'completada') AS completadas,
                 COUNT(*) FILTER (WHERE status = 'cancelada') AS canceladas
