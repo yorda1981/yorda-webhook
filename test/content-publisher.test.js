@@ -201,3 +201,11 @@ test("publicar desde la Biblioteca pasa el activo al selector dentro del mismo f
     }, { connect: async () => client });
     assert.deepEqual(criteria, { idioma: "es", contentId: 10 });
 });
+
+test("el identificador de Z-API se guarda como prueba de aceptación del proveedor", async () => {
+    const db = finalizationDb();
+    await finishPublication({ publicationId: 30, success: true, externalId: "3EB0ABC" }, db);
+    const update = db.calls.find((call) => call.sql.startsWith("UPDATE content_publications"));
+    assert.match(update.sql, /external_id = COALESCE\(\$3, external_id\)/);
+    assert.equal(update.params[2], "3EB0ABC");
+});

@@ -1,6 +1,6 @@
 "use strict";
 
-const { enviarMensaje } = require("./zapi");
+const { enviarMensajeConId } = require("./zapi");
 const destinations = require("./content-destinations");
 
 // Sin destino explícito se usa el destino activo del Motor de Marketing.
@@ -17,9 +17,13 @@ async function resolveOutputDestination(input, dependencies = {}) {
     return null;
 }
 
+// Devuelve { ok, messageId }: messageId es el identificador de Z-API cuando
+// el proveedor aceptó el envío (no implica entrega confirmada).
 async function sendToDestination(destination, body, dependencies = {}) {
-    const sendFn = dependencies.sendFn || enviarMensaje;
-    return Boolean(await sendFn(destination.address, body));
+    const sendFn = dependencies.sendFn || enviarMensajeConId;
+    const result = await sendFn(destination.address, body);
+    if (result && typeof result === "object") return { ok: result.ok === true, messageId: result.ok === true ? result.messageId || null : null };
+    return { ok: Boolean(result), messageId: null };
 }
 
 module.exports = { resolveOutputDestination, sendToDestination };

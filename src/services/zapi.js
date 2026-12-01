@@ -10,9 +10,11 @@ const logger = require("../utils/logger");
 const { log } = require("../utils/structured-logger");
 const { renderWhatsAppText } = require("./content-renderer");
 
-async function enviarMensaje(phone, message) {
+// Igual que enviarMensaje, pero devuelve el identificador que asigna Z-API
+// (prueba de que el proveedor aceptó el envío; no confirma la entrega).
+async function enviarMensajeConId(phone, message) {
   try {
-    await axios({
+    const response = await axios({
       method: "post",
       url: `https://api.z-api.io/instances/${ZAPI_INSTANCE}/token/${ZAPI_TOKEN}/send-text`,
       headers: {
@@ -26,12 +28,17 @@ async function enviarMensaje(phone, message) {
       },
       timeout: 15000
     });
-    return true;
+    const data = response?.data || {};
+    return { ok: true, messageId: String(data.messageId || data.id || data.zaapId || "").slice(0, 200) || null };
   } catch (e) {
     logger("error", "ZAPI_SEND_ERROR", { err: e.message });
     log("EXTERNAL_API_ERROR", { origen: "zapi.enviarMensaje", error: e.message });
-    return false;
+    return { ok: false, messageId: null };
   }
+}
+
+async function enviarMensaje(phone, message) {
+  return (await enviarMensajeConId(phone, message)).ok;
 }
 
 async function obtenerMetadataGrupo(groupId) {
@@ -156,6 +163,7 @@ async function enviarConDelay(phone, message, delayOverrideMs = null) {
 }
 
 module.exports = {
+    enviarMensajeConId,
     enviarMensaje,
     obtenerMetadataGrupo,
     listarGrupos,

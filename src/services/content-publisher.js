@@ -120,7 +120,7 @@ async function preparePublication({ idioma, idempotencyKey, selector, destinatio
     }
 }
 
-async function finishPublication({ publicationId, success, errorMessage }, db) {
+async function finishPublication({ publicationId, success, errorMessage, externalId = null }, db) {
     const client = await db.connect();
     try {
         await client.query("BEGIN");
@@ -145,10 +145,11 @@ async function finishPublication({ publicationId, success, errorMessage }, db) {
         if (success) {
             const publishedResult = await client.query(`
                 UPDATE content_publications
-                SET estado = $2, publicada_at = NOW(), error = NULL, actualizado_at = NOW()
+                SET estado = $2, publicada_at = NOW(), error = NULL, actualizado_at = NOW(),
+                    external_id = COALESCE($3, external_id)
                 WHERE id = $1
                 RETURNING publicada_at
-            `, [publicationId, PUBLICATION_STATES.PUBLISHED]);
+            `, [publicationId, PUBLICATION_STATES.PUBLISHED, externalId ? String(externalId).slice(0, 200) : null]);
             publishedAt = publishedResult.rows[0]?.publicada_at || publishedAt;
             await client.query(`
                 UPDATE content_publication_attempts
@@ -165,7 +166,7 @@ async function finishPublication({ publicationId, success, errorMessage }, db) {
                 VALUES ('ATTEMPT', $1, 'CONTENT_ATTEMPT_SENT', 'system', $2::jsonb),
                        ('PUBLICATION', $3, 'CONTENT_PUBLICATION_PUBLISHED', 'system', $4::jsonb),
                        ('CONTENT_ITEM', $5, 'CONTENT_ASSET_USED', 'system', $6::jsonb)
-            `, [current.attempt_id, JSON.stringify({ publicationId }),
+            `, [current.attempt_id, JSON.stringify({ publicationId, providerMessageId: externalId || null }),
                 publicationId, JSON.stringify({ contentItemId: current.content_item_id, revisionId: current.revision_id }),
                 current.content_item_id, JSON.stringify({ publicationId, revisionId: current.revision_id })]);
         } else {
@@ -279,9 +280,12 @@ async function publishSelectedContent(input, dependencies = {}) {
     if (!prepared.selected) return { ok: false, code: "NO_ELIGIBLE_CONTENT" };
 
     let sent = false;
+    let providerMessageId = null;
     let sendError = null;
     try {
-        sent = await sendDestinationFn(destination, prepared.rendered.renderedBody, dependencies);
+        const sendResult = await sendDestinationFn(destination, prepared.rendered.renderedBody, dependencies);
+        sent = sendResult === true || sendResult?.ok === true;
+        providerMessageId = sent ? sendResult?.messageId || null : null;
         if (!sent) sendError = new Error("El proveedor no confirmó el envío.");
     } catch (error) {
         sendError = error;
@@ -291,7 +295,8 @@ async function publishSelectedContent(input, dependencies = {}) {
         const publication = await finishFn({
             publicationId: prepared.publication.publicationId,
             success: sent,
-            errorMessage: sendError
+            errorMessage: sendError,
+            externalId: providerMessageId
         }, db);
         return {
             ok: sent,

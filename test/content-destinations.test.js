@@ -207,7 +207,7 @@ test("adaptador resuelve un grupo activo y envía al identificador persistido", 
     const ok = await adapters.sendToDestination(destination, "Mensaje", {
         sendFn: async (address, body) => { sent = { address, body }; return true; }
     });
-    assert.equal(ok, true);
+    assert.deepEqual(ok, { ok: true, messageId: null });
     assert.deepEqual(sent, { address: "120363019502650977-group", body: "Mensaje" });
 });
 
