@@ -20,7 +20,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const pool = require("../db");
-const { yaFueProcesado, activarPausaHumana, enPausaHumana, isNonConversationNotification, conservarAdjuntoSiPausado, reclamarAdjuntosDiferidos, marcarAdjuntoDiferido, _internos } = require("../src/services/webhook-guard");
+const { yaFueProcesado, activarPausaHumana, enPausaHumana, obtenerPausaHumanaHasta, isNonConversationNotification, conservarAdjuntoSiPausado, reclamarAdjuntosDiferidos, marcarAdjuntoDiferido, _internos } = require("../src/services/webhook-guard");
+
+test.beforeEach(() => { _internos.PAUSAS_CONOCIDAS.clear(); _internos.ULTIMA_PAUSA_CACHE.clear(); });
 
 test("eventos Z-API de borrado/estado no son mensajes conversacionales", () => {
     assert.equal(isNonConversationNotification({ type: "ReceivedCallback", notification: "REVOKE" }), true);
@@ -212,7 +214,7 @@ test("enPausaHumana: cliente inexistente (sin filas) -> false", async (t) => {
     assert.equal(await enPausaHumana("5511900000000"), false);
 });
 
-test("enPausaHumana: si pool.query falla -> false (ante la duda, deja pasar al bot; nunca lo silencia por error)", async (t) => {
+test("enPausaHumana: si pool.query falla y NO hay evidencia de operador -> false (no bloquea a todos los clientes)", async (t) => {
     t.mock.method(pool, "query", async () => { throw new Error("DB caída"); });
     assert.equal(await enPausaHumana("5511900000000"), false);
 });
@@ -222,4 +224,70 @@ test("enPausaHumana: sin teléfono -> false, no toca la DB", async (t) => {
     t.mock.method(pool, "query", async () => { llamadas++; return { rows: [] }; });
     assert.equal(await enPausaHumana(null), false);
     assert.equal(llamadas, 0);
+});
+
+// ── Pausa humana con la base de datos fallando ──
+
+test("operador escribe con la DB caída -> el bot queda silenciado para ese cliente igual", async (t) => {
+    t.mock.method(pool, "query", async () => { throw new Error("DB caída"); });
+    await activarPausaHumana("5511900001111");
+    assert.equal(await enPausaHumana("5511900001111"), true);
+    assert.equal(await enPausaHumana("5511900002222"), false, "un fallo aislado no silencia a otros clientes");
+});
+
+test("pausa leída de la DB y luego la DB falla -> se respeta la pausa conocida", async (t) => {
+    const futuro = new Date(Date.now() + 5 * 60 * 1000);
+    let fallar = false;
+    t.mock.method(pool, "query", async () => { if (fallar) throw new Error("DB caída"); return { rows: [{ pausa_hasta: futuro }] }; });
+    assert.equal(await enPausaHumana("5511900003333"), true);
+    fallar = true;
+    assert.equal(await enPausaHumana("5511900003333"), true);
+});
+
+test("pausa vencida pero intervención humana reciente + DB caída -> silenciado (conservador, por teléfono)", async (t) => {
+    const ahora = Date.now();
+    _internos.PAUSAS_CONOCIDAS.set("5511900004444", { activadaHasta: ahora - 60 * 1000, dbHasta: 0, humanoAt: ahora - 15 * 60 * 1000 });
+    t.mock.method(pool, "query", async () => { throw new Error("DB caída"); });
+    assert.equal(await enPausaHumana("5511900004444"), true);
+});
+
+test("intervención humana antigua (fuera de la gracia) + DB caída -> el bot vuelve a atender", async (t) => {
+    const ahora = Date.now();
+    _internos.PAUSAS_CONOCIDAS.set("5511900005555", { activadaHasta: ahora - 60 * 60 * 1000, dbHasta: 0, humanoAt: ahora - _internos.GRACIA_SIN_DB_MS - 1000 });
+    t.mock.method(pool, "query", async () => { throw new Error("DB caída"); });
+    assert.equal(await enPausaHumana("5511900005555"), false);
+});
+
+test("pausa vencida con la DB sana -> recuperación normal (el bot vuelve a responder)", async (t) => {
+    t.mock.method(pool, "query", async (sql) => (/SELECT pausa_hasta/.test(sql) ? { rows: [{ pausa_hasta: new Date(Date.now() - 1000) }] } : { rows: [] }));
+    await activarPausaHumana("5511900006666");
+    _internos.PAUSAS_CONOCIDAS.set("5511900006666", { activadaHasta: Date.now() - 1000, dbHasta: 0, humanoAt: Date.now() - 11 * 60 * 1000 });
+    assert.equal(await enPausaHumana("5511900006666"), false);
+});
+
+test("activarPausaHumana con DB caída no marca el debounce: el siguiente mensaje reintenta persistir", async (t) => {
+    let escrituras = 0;
+    t.mock.method(pool, "query", async () => { escrituras++; throw new Error("DB caída"); });
+    await activarPausaHumana("5511900007777");
+    await activarPausaHumana("5511900007777");
+    assert.equal(escrituras, 2);
+});
+
+test("obtenerPausaHumanaHasta con DB caída -> pospone (fecha futura), nunca 'sin pausa'", async (t) => {
+    t.mock.method(pool, "query", async () => { throw new Error("DB caída"); });
+    const hasta = await obtenerPausaHumanaHasta("5511900008888");
+    assert.ok(hasta instanceof Date && hasta.getTime() > Date.now());
+});
+
+test("obtenerPausaHumanaHasta con DB sana y sin pausa -> null (adjunto se procesa normal)", async (t) => {
+    t.mock.method(pool, "query", async () => ({ rows: [{ pausa_hasta: null }] }));
+    assert.equal(await obtenerPausaHumanaHasta("5511900009999"), null);
+});
+
+test("pausa leída antes y la DB luego dice vencida -> manda la DB (sin pausa)", async (t) => {
+    let hasta = new Date(Date.now() + 5 * 60 * 1000);
+    t.mock.method(pool, "query", async () => ({ rows: [{ pausa_hasta: hasta }] }));
+    assert.equal(await enPausaHumana("5511900001212"), true);
+    hasta = new Date(Date.now() - 1000);
+    assert.equal(await enPausaHumana("5511900001212"), false);
 });

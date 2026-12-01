@@ -180,11 +180,40 @@ const ULTIMA_PAUSA_CACHE = new Map(); // phone -> timestamp (ms) de la última e
 const DEBOUNCE_PAUSA_MS = 60 * 1000;  // no reescribir la misma pausa antes de 60s
 const MINUTOS_PAUSA = 10;
 
+// Evidencia local de intervención humana, independiente de PostgreSQL:
+// phone -> { activadaHasta: fin de la pausa activada en ESTE proceso (ms),
+// dbHasta: último pausa_hasta leído de la DB (ms), humanoAt: último mensaje
+// manual visto (ms) }. La activación local se registra SIEMPRE (aunque la DB
+// falle). Con la DB sana manda la DB más la activación local; si la DB falla
+// se decide por teléfono con esta evidencia: silencia solo a quien tiene
+// intervención humana reciente, nunca a todos los clientes.
+const PAUSAS_CONOCIDAS = new Map();
+const GRACIA_SIN_DB_MS = 30 * 60 * 1000; // intervención humana reciente sin DB
+const REINTENTO_SIN_DB_MS = 2 * 60 * 1000;
+const MAX_PAUSAS_CONOCIDAS = 5000;
+
+function recordarPausa(phone, cambios) {
+    PAUSAS_CONOCIDAS.set(phone, { activadaHasta: 0, dbHasta: 0, humanoAt: 0, ...PAUSAS_CONOCIDAS.get(phone), ...cambios });
+    if (PAUSAS_CONOCIDAS.size > MAX_PAUSAS_CONOCIDAS) {
+        const ahora = Date.now();
+        for (const [p, v] of PAUSAS_CONOCIDAS) {
+            if (Math.max(v.activadaHasta, v.dbHasta) < ahora && ahora - v.humanoAt > GRACIA_SIN_DB_MS) PAUSAS_CONOCIDAS.delete(p);
+        }
+    }
+}
+
+function evidenciaLocalDePausa(phone, ahora = Date.now()) {
+    const v = PAUSAS_CONOCIDAS.get(phone);
+    if (!v) return false;
+    return Math.max(v.activadaHasta, v.dbHasta) > ahora || (v.humanoAt > 0 && ahora - v.humanoAt < GRACIA_SIN_DB_MS);
+}
+
 async function activarPausaHumana(phone) {
     if (!phone) return;
     if (!String(phone).startsWith("55")) return;
 
     const ahora = Date.now();
+    recordarPausa(phone, { activadaHasta: ahora + MINUTOS_PAUSA * 60 * 1000, humanoAt: ahora });
     const ultima = ULTIMA_PAUSA_CACHE.get(phone);
     if (ultima && (ahora - ultima) < DEBOUNCE_PAUSA_MS) {
         // Ya se extendió la pausa hace poco (ráfaga de mensajes del operador
@@ -204,33 +233,46 @@ async function activarPausaHumana(phone) {
         ULTIMA_PAUSA_CACHE.set(phone, ahora);
         console.log(`⏸️ Pausa humana (PG): ${MINUTOS_PAUSA} min → ${phone}`);
     } catch (e) {
-        console.error("❌ activarPausaHumana:", e.message);
+        // La pausa queda igual registrada en memoria (PAUSAS_CONOCIDAS) y el
+        // próximo mensaje del operador vuelve a intentar persistirla.
+        console.error("❌ activarPausaHumana (pausa activa solo en memoria):", e.message);
     }
 }
 
 async function enPausaHumana(phone) {
     if (!phone) return false;
+    const activadaHasta = PAUSAS_CONOCIDAS.get(phone)?.activadaHasta || 0;
     try {
         const r = await pool.query(
             "SELECT pausa_hasta FROM customers WHERE phone = $1",
             [phone]
         );
-        if (!r.rows.length || !r.rows[0].pausa_hasta) return false;
-        return new Date(r.rows[0].pausa_hasta) > new Date();
+        const dbHasta = r.rows[0]?.pausa_hasta ? new Date(r.rows[0].pausa_hasta).getTime() : 0;
+        if (dbHasta || PAUSAS_CONOCIDAS.has(phone)) recordarPausa(phone, { dbHasta });
+        return Math.max(dbHasta, activadaHasta) > Date.now();
     } catch (e) {
-        console.error("❌ enPausaHumana:", e.message);
-        return false;   // ante la duda, dejar pasar al bot
+        // Sin DB: silenciar solo si hay evidencia de intervención humana
+        // reciente para ESTE teléfono; el resto de clientes sigue atendido.
+        const pausado = evidenciaLocalDePausa(phone);
+        console.error(`❌ enPausaHumana (sin DB, ${pausado ? "silenciado por evidencia local" : "sin evidencia de operador"}):`, e.message);
+        log("HUMAN_PAUSE_DB_ERROR", { phone, pausado });
+        return pausado;
     }
 }
 
 async function obtenerPausaHumanaHasta(phone) {
     if (!phone) return null;
+    const local = PAUSAS_CONOCIDAS.get(phone)?.activadaHasta || 0;
     try {
         const r = await pool.query("SELECT pausa_hasta FROM customers WHERE phone = $1", [phone]);
-        return r.rows[0]?.pausa_hasta || null;
+        const db = r.rows[0]?.pausa_hasta ? new Date(r.rows[0].pausa_hasta).getTime() : 0;
+        const hasta = Math.max(db, local);
+        return hasta ? new Date(hasta) : null;
     } catch (e) {
-        console.error("❌ obtenerPausaHumanaHasta:", e.message);
-        return null;
+        // Sin DB no se puede descartar la pausa: se pospone (adjunto diferido
+        // vuelve a la cola) en vez de responder a ciegas.
+        console.error("❌ obtenerPausaHumanaHasta (se pospone):", e.message);
+        return new Date(Math.max(local, Date.now() + REINTENTO_SIN_DB_MS));
     }
 }
 
@@ -252,5 +294,5 @@ module.exports = {
     marcarAdjuntoDiferido,
     devolverAdjuntoACola,
     // Expuesto solo para tests (limpiar estado entre casos).
-    _internos: { mensajesProcesados, ULTIMA_PAUSA_CACHE }
+    _internos: { mensajesProcesados, ULTIMA_PAUSA_CACHE, PAUSAS_CONOCIDAS, GRACIA_SIN_DB_MS }
 };
