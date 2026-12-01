@@ -348,8 +348,47 @@ async function eliminarCliente(phone) {
     }
 }
 
+// Retira del staging un comprobante que ya no puede asociarse a una
+// operación nueva (caducado, reemplazado por otro o abandonado) SIN perder
+// la evidencia: una sola sentencia copia el staging completo a audit_logs y
+// solo entonces lo limpia; si no hay staging, no hace nada. Nunca toca
+// operations ni estado/monto/tarjeta. Devuelve la copia archivada, null si
+// no había staging, o false si falló (el staging queda intacto).
+async function archivarComprobantePendiente(phone, motivo) {
+    if (!phone) return null;
+    try {
+        const r = await pool.query(`
+            WITH archivado AS (
+                INSERT INTO audit_logs (accion, operador, detalle, phone)
+                SELECT 'comprobante_staging_archivado', 'bot',
+                       json_build_object('motivo', $2::text, 'valor', valor_comprobante,
+                           'e2e', comprobante_e2e, 'transaccion_id', comprobante_transaccion_id,
+                           'datos', comprobante_datos, 'estado', estado, 'ultimo_monto', ultimo_monto)::text,
+                       phone
+                FROM customers
+                WHERE phone = $1 AND comprobante_pendiente = true
+                RETURNING phone, detalle
+            )
+            UPDATE customers c SET
+                comprobante_pendiente      = NULL,
+                valor_comprobante          = NULL,
+                comprobante_e2e            = NULL,
+                comprobante_transaccion_id = NULL,
+                comprobante_datos          = NULL
+            FROM archivado a
+            WHERE c.phone = a.phone
+            RETURNING a.detalle
+        `, [phone, String(motivo || "sin_motivo")]);
+        return r.rows[0] ? JSON.parse(r.rows[0].detalle) : null;
+    } catch (err) {
+        console.error("❌ archivarComprobantePendiente:", err.message);
+        return false;
+    }
+}
+
 module.exports = {
     guardarCliente,
+    archivarComprobantePendiente,
     limpiarSesionDB,
     limpiarContextoCorto,
     limpiarContextoPagoExpirado,

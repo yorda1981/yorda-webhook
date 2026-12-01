@@ -26,6 +26,8 @@ const {
     esFraseDeAbandonoExplicito,
     esRespuestaSoloMonto,
     debeCompletarConMontoPendiente,
+    comprobanteStagingVigente,
+    comprobanteStagingCaducado,
     debeConfirmarCotizacion,
     tieneTarjetaGuardada,
     esRecarga,
@@ -164,13 +166,13 @@ test("estados que bloquean: aguardando_comprovante y aguardando_numero_recarga",
 // ── debeCompletarConMontoPendiente (FIX LOOP parte 2) ──
 
 test("cliente con comprobante+tarjeta ya recibidos, responde solo el monto -> completa directo", () => {
-    const cliente = { comprobante_pendiente: true, tarjeta_frecuente: "9218123456789012" };
+    const cliente = { comprobante_pendiente: true, comprobante_datos: { recibidoAt: new Date().toISOString() }, tarjeta_frecuente: "9218123456789012" };
     assert.equal(debeCompletarConMontoPendiente(cliente, true, "300"), true);
     assert.equal(debeCompletarConMontoPendiente(cliente, true, "300 reales"), true);
 });
 
 test("mismo caso pero el mensaje NO es solo el monto (trae más texto) -> no completa así", () => {
-    const cliente = { comprobante_pendiente: true, tarjeta_frecuente: "9218123456789012" };
+    const cliente = { comprobante_pendiente: true, comprobante_datos: { recibidoAt: new Date().toISOString() }, tarjeta_frecuente: "9218123456789012" };
     assert.equal(debeCompletarConMontoPendiente(cliente, true, "son 300 reales para mi mama"), false);
 });
 
@@ -634,4 +636,26 @@ test("primerNombreConfiable: recorta emoji/bandera decorativos en el borde, sin 
 test("primerNombreConfiable: recortar emoji NUNCA cuela un ID técnico o un teléfono con guion", () => {
     assert.equal(primerNombreConfiable("USR-00234"), null);
     assert.equal(primerNombreConfiable("53-1234567"), null);
+});
+
+// ── Vigencia del comprobante en staging (regularización 2026-12) ──
+
+test("comprobanteStagingVigente: solo dentro de 2 h desde recibidoAt", () => {
+    const ahora = Date.parse("2026-12-01T15:00:00Z");
+    const con = (iso) => ({ comprobante_pendiente: true, comprobante_datos: { recibidoAt: iso } });
+    assert.equal(comprobanteStagingVigente(con("2026-12-01T14:00:00Z"), ahora), true);
+    assert.equal(comprobanteStagingVigente(con("2026-12-01T12:59:00Z"), ahora), false);
+    assert.equal(comprobanteStagingCaducado(con("2026-12-01T12:59:00Z"), ahora), true);
+    assert.equal(comprobanteStagingCaducado(con("2026-12-01T17:00:00Z"), ahora), true, "fecha futura no es confiable");
+});
+
+test("comprobanteStagingCaducado: staging sin recibidoAt (anterior a la regla) se considera caducado", () => {
+    assert.equal(comprobanteStagingCaducado({ comprobante_pendiente: true, comprobante_datos: { fecha: "03/11/2026" } }), true);
+    assert.equal(comprobanteStagingCaducado({ comprobante_pendiente: true, comprobante_datos: null }), true);
+    assert.equal(comprobanteStagingCaducado({ comprobante_pendiente: null }), false, "sin comprobante no hay nada caducado");
+});
+
+test("debeCompletarConMontoPendiente: un comprobante caducado nunca se completa con un monto suelto", () => {
+    const cliente = { comprobante_pendiente: true, comprobante_datos: { fecha: "03/11/2026" }, tarjeta_frecuente: "9218123456789012" };
+    assert.equal(debeCompletarConMontoPendiente(cliente, true, "300"), false);
 });

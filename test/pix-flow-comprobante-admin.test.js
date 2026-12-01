@@ -30,7 +30,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const pool = require("../db");
-const { procesarComprobante } = require("../src/flows/pix-flow");
+const { procesarComprobante, intentarCompletarOperacion } = require("../src/flows/pix-flow");
 const { obtenerCliente } = require("../src/services/customer-memory");
 const { getAdminPhone } = require("../src/flows/shared");
 
@@ -204,4 +204,19 @@ test("C1 -- fallo real de persistencia también avisa al admin para seguimiento 
     const alAdmin = mensajesEnviados.filter(m => m.phone === ADMIN).map(m => m.msg).join(" | ");
     assert.match(alAdmin, /FALLO REGISTRANDO COMPROBANTE/i);
     assert.match(alAdmin, /5511900040006/);
+});
+
+test("comprobante caducado que no se adjunta a un envío nuevo avisa al admin con sus datos para conciliar", async (t) => {
+    const mundo = mockMundo(t);
+    mundo.customers.set("5511900040101", { phone: "5511900040101", ultimo_monto: 300, tipo_favorito: "brl_cup",
+        tarjeta_frecuente: "1111222233334444", comprobante_pendiente: true, valor_comprobante: 100,
+        comprobante_datos: { fecha: "03/11/2026", hora: "10:00", pagador: "Pagador Viejo" } });
+    mensajesEnviados = [];
+    await intentarCompletarOperacion("5511900040101", "Cliente", await obtenerCliente("5511900040101"), true);
+    const aviso = mensajesEnviados.find(m => m.phone === ADMIN);
+    assert.ok(aviso, "el admin recibe el aviso");
+    assert.match(aviso.msg, /COMPROBANTE ANTERIOR SIN OPERACIÓN/);
+    assert.match(aviso.msg, /R\$100/);
+    assert.match(aviso.msg, /Pagador Viejo/);
+    assert.equal(mundo.operations.length, 0);
 });

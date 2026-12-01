@@ -29,7 +29,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const pool = require("../db");
-const { procesarComprobante } = require("../src/flows/pix-flow");
+const { procesarComprobante, intentarCompletarOperacion } = require("../src/flows/pix-flow");
 const { obtenerCliente, guardarCliente } = require("../src/services/customer-memory");
 
 const TASAS = { brl_0: 90, brl_100: 100, brl_500: 110, brl_1000: 120, usd1: 300, usd2: 305 };
@@ -40,6 +40,8 @@ function mockMundo(t) {
     let siguienteId = 1;
     let carreraE2E = null;
     let forzarFalloGenerico = false;
+    let forzarFalloArchivo = false;
+    const auditoria = [];
 
     function aplicarParamsCustomers(row, params) {
         const set = (i, col) => { if (params[i] != null) row[col] = params[i]; };
@@ -58,6 +60,19 @@ function mockMundo(t) {
     }
 
     t.mock.method(pool, "query", async (sql, params = []) => {
+        // archivarComprobantePendiente(): copia a audit_logs y limpia, en una sola sentencia.
+        if (/WITH archivado AS \(\s*INSERT INTO audit_logs/.test(sql)) {
+            if (forzarFalloArchivo) throw new Error("conexión perdida (simulado)");
+            const row = customers.get(params[0]);
+            if (!row || row.comprobante_pendiente !== true) return { rows: [] };
+            const detalle = JSON.stringify({ motivo: params[1], valor: row.valor_comprobante ?? null,
+                e2e: row.comprobante_e2e ?? null, transaccion_id: row.comprobante_transaccion_id ?? null,
+                datos: row.comprobante_datos ?? null, estado: row.estado ?? null, ultimo_monto: row.ultimo_monto ?? null });
+            auditoria.push({ phone: params[0], accion: "comprobante_staging_archivado", detalle });
+            Object.assign(row, { comprobante_pendiente: null, valor_comprobante: null,
+                comprobante_e2e: null, comprobante_transaccion_id: null, comprobante_datos: null });
+            return { rows: [{ detalle }] };
+        }
         if (/^SELECT phone FROM customers WHERE phone = \$1/.test(sql)) {
             const row = customers.get(params[0]);
             return { rows: row ? [{ phone: row.phone }] : [] };
@@ -171,7 +186,8 @@ function mockMundo(t) {
     });
 
     return {
-        customers, operations,
+        customers, operations, auditoria,
+        forzarFalloArchivo: () => { forzarFalloArchivo = true; },
         armarCarrera: (e2e) => { carreraE2E = e2e; },
         forzarFalloGenerico: () => { forzarFalloGenerico = true; }
     };
@@ -536,4 +552,97 @@ test("un comprobante resuelto como duplicado limpia SU PROPIO staging, sin bloqu
 
     const ultimoMsg = mensajesEnviados[mensajesEnviados.length - 1]?.msg || "";
     assert.doesNotMatch(ultimoMsg, /otro comprobante/i, "no debe pedir aclaración -- el staging anterior ya se había limpiado");
+});
+
+// ── Comprobantes caducados en staging (regularización 2026-12) ──
+
+const HACE_3H = () => new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+const E2E_VIEJO = "E99999999202611031000VIEJOVIEJOV";
+function stagingViejo(extra = {}) {
+    return {
+        comprobante_pendiente: true, valor_comprobante: 100, comprobante_e2e: E2E_VIEJO,
+        comprobante_datos: { fecha: "03/11/2026", hora: "10:00", pagador: "Pagador Viejo", destinatarioMatch: "coincide" },
+        ...extra
+    };
+}
+
+test("caducado: comprobante antiguo + monto y tarjeta nuevos -> NO crea operación y conserva la evidencia", async (t) => {
+    const mundo = mockMundo(t);
+    mundo.customers.set("5511900040001", { phone: "5511900040001", ultimo_monto: 300, tipo_favorito: "brl_cup",
+        tarjeta_frecuente: "1111222233334444", ...stagingViejo() });
+
+    const respondido = await intentarCompletarOperacion("5511900040001", "Cliente", await obtenerCliente("5511900040001"), true);
+
+    assert.equal(respondido, true);
+    assert.equal(mundo.operations.length, 0, "un comprobante viejo nunca respalda un envío nuevo automáticamente");
+    const cliente = mundo.customers.get("5511900040001");
+    assert.equal(cliente.comprobante_pendiente, true, "la evidencia sigue en staging");
+    assert.equal(cliente.comprobante_e2e, E2E_VIEJO);
+    assert.ok(mensajesEnviados.some(m => /revisar manualmente/.test(m.msg)), "el cliente sabe que se revisa a mano");
+});
+
+test("caducado: staging con recibidoAt de hace 3 h también se trata como caducado", async (t) => {
+    const mundo = mockMundo(t);
+    mundo.customers.set("5511900040002", { phone: "5511900040002", ultimo_monto: 300, tipo_favorito: "brl_cup",
+        tarjeta_frecuente: "1111222233334444", ...stagingViejo({ comprobante_datos: { recibidoAt: HACE_3H() } }) });
+    await intentarCompletarOperacion("5511900040002", "Cliente", await obtenerCliente("5511900040002"), true);
+    assert.equal(mundo.operations.length, 0);
+});
+
+test("vigente: comprobante recibido hace minutos sigue creando la operación normalmente (pago legítimo no se bloquea)", async (t) => {
+    const mundo = mockMundo(t);
+    mundo.customers.set("5511900040003", { phone: "5511900040003", ultimo_monto: 100, tipo_favorito: "brl_cup",
+        tarjeta_frecuente: "1111222233334444",
+        ...stagingViejo({ comprobante_datos: { recibidoAt: new Date(Date.now() - 10 * 60 * 1000).toISOString() } }) });
+    await intentarCompletarOperacion("5511900040003", "Cliente", await obtenerCliente("5511900040003"), true);
+    assert.equal(mundo.operations.length, 1);
+    assert.equal(mundo.operations[0].status, "pendiente");
+});
+
+test("comprobante nuevo sobre uno caducado: archiva el viejo en audit_logs y la operación usa SOLO el nuevo", async (t) => {
+    const mundo = mockMundo(t);
+    mundo.customers.set("5511900040004", { phone: "5511900040004", ultimo_monto: 300, tipo_favorito: "brl_cup",
+        tarjeta_frecuente: "1111222233334444", ...stagingViejo() });
+
+    await procesarComprobante("5511900040004", "Cliente", await obtenerCliente("5511900040004"), DATOS_COMPLETOS, true);
+
+    assert.equal(mundo.auditoria.length, 1);
+    const archivado = JSON.parse(mundo.auditoria[0].detalle);
+    assert.equal(archivado.e2e, E2E_VIEJO, "la evidencia vieja queda completa en audit_logs");
+    assert.equal(archivado.datos.pagador, "Pagador Viejo");
+    assert.equal(mundo.operations.length, 1);
+    assert.equal(mundo.operations[0].comprobante_e2e, DATOS_COMPLETOS.e2e);
+});
+
+test("comprobante nuevo SIN identidad sobre uno caducado: la operación nunca hereda el E2E viejo", async (t) => {
+    const mundo = mockMundo(t);
+    mundo.customers.set("5511900040005", { phone: "5511900040005", ultimo_monto: 300, tipo_favorito: "brl_cup",
+        tarjeta_frecuente: "1111222233334444", ...stagingViejo() });
+    const sinIdentidad = { tipo: "comprovante_pix", valor: 300, destino_correcto: true, valido: true };
+
+    await procesarComprobante("5511900040005", "Cliente", await obtenerCliente("5511900040005"), sinIdentidad, true);
+
+    assert.equal(mundo.operations.length, 1);
+    assert.equal(mundo.operations[0].comprobante_e2e, null, "antes el COALESCE mezclaba el E2E viejo con el comprobante nuevo");
+    assert.equal(mundo.auditoria.length, 1);
+});
+
+test("si no se puede archivar el comprobante caducado, no se pisa ni se crea nada: revisión manual", async (t) => {
+    const mundo = mockMundo(t);
+    mundo.customers.set("5511900040006", { phone: "5511900040006", ultimo_monto: 300, tipo_favorito: "brl_cup",
+        tarjeta_frecuente: "1111222233334444", ...stagingViejo() });
+    mundo.forzarFalloArchivo();
+
+    await procesarComprobante("5511900040006", "Cliente", await obtenerCliente("5511900040006"), DATOS_COMPLETOS, true);
+
+    assert.equal(mundo.operations.length, 0);
+    assert.equal(mundo.customers.get("5511900040006").comprobante_e2e, E2E_VIEJO, "la evidencia vieja sigue intacta");
+});
+
+test("el staging de un comprobante nuevo registra cuándo se recibió (recibidoAt)", async (t) => {
+    const mundo = mockMundo(t);
+    mundo.customers.set("5511900040007", { phone: "5511900040007", tipo_favorito: "brl_cup" });
+    await procesarComprobante("5511900040007", "Cliente", await obtenerCliente("5511900040007"), DATOS_COMPLETOS, true);
+    const ts = Date.parse(mundo.customers.get("5511900040007").comprobante_datos?.recibidoAt);
+    assert.ok(Number.isFinite(ts) && Math.abs(Date.now() - ts) < 60 * 1000);
 });

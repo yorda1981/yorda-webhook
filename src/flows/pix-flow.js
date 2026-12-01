@@ -1,13 +1,13 @@
 "use strict";
 
 const pool = require("../../db");
-const { guardarCliente, obtenerCliente, limpiarComprobantePendiente }             = require("../services/customer-memory");
+const { guardarCliente, obtenerCliente, limpiarComprobantePendiente, archivarComprobantePendiente } = require("../services/customer-memory");
 const { agregarOperacion, existeOperacionPendiente, obtenerPendienteCliente }     = require("../services/operations");
 const { calcularOperacion }                                                        = require("../services/calculator");
 const { enviarMensaje, enviarImagen }                                              = require("../services/zapi");
 const crm                                                                          = require("../services/crm");
 const commercialFunnel                                                             = require("../services/commercial-funnel");
-const { esRecarga: esRecargaCliente }                                              = require("../services/reglas-bot");
+const { esRecarga: esRecargaCliente, comprobanteStagingCaducado }                 = require("../services/reglas-bot");
 const {
     extraerIdentidadComprobante, calcularDestinatarioMatch, buscarOperacionPorIdentidad
 } = require("../services/comprobante-identidad");
@@ -234,6 +234,16 @@ async function intentarCompletarOperacion(phone, pushName, cliente, esEs) {
     const tieneTarjeta     = !!(cliente.tarjeta || cliente.tarjeta_frecuente);
     const tieneComprobante = !!cliente.comprobante_pendiente;
 
+    // Punto único de creación: un comprobante caducado nunca se adjunta
+    // solo a un envío nuevo. Se conserva en staging para revisión manual.
+    if (tieneComprobante && comprobanteStagingCaducado(cliente)) {
+        await enviarSeguro(phone, esEs
+            ? "Tengo un comprobante tuyo anterior que Yordanys va a revisar manualmente ✅\n\nSi este es un envío nuevo, cuando hagas el PIX envíame su comprobante 📎"
+            : "Tenho um comprovante seu anterior que o Yordanys vai revisar manualmente ✅\n\nSe este é um envio novo, quando fizer o PIX me mande o comprovante 📎");
+        await avisarAdminComprobanteCaducado(phone, cliente, "no se adjuntó a un envío nuevo");
+        return true;
+    }
+
     if (tieneTarjeta && tieneComprobante && !cliente.ultimo_monto) {
         const montoComp = Number(cliente.valor_comprobante);
         if (montoComp > 0) {
@@ -459,7 +469,32 @@ Pendiente de validación`;
 // MISMA para imagen y PDF (ambas llaman aquí con el mismo shape de `datos`),
 // así que la deduplicación y el chequeo de destinatario no se duplican entre
 // canales.
+async function avisarAdminComprobanteCaducado(phone, staging, accion) {
+    const adminPhone = getAdminPhone();
+    if (!adminPhone) return;
+    const d = staging?.datos || staging?.comprobante_datos || {};
+    const valor = staging?.valor ?? staging?.valor_comprobante;
+    await enviarSeguro(adminPhone,
+        `⚠️ *COMPROBANTE ANTERIOR SIN OPERACIÓN*\n\n📱 ${phone}\n💵 R$${valor ?? "-"} · PIX ${d.fecha || "-"} ${d.hora || ""}\n👤 ${d.pagador || "-"}\n\nCaducado (más de 2 h en espera): ${accion}. Conciliar con el extracto antes de registrarlo.`);
+}
+
 async function procesarComprobante(phone, pushName, cliente, datos, esEs) {
+    // Un comprobante anterior caducado no se mezcla con este: se archiva
+    // completo en audit_logs antes de guardar el nuevo. Si no se puede
+    // archivar, no se pisa la evidencia y el nuevo queda para revisión manual.
+    if (comprobanteStagingCaducado(cliente)) {
+        const archivado = await archivarComprobantePendiente(phone, "reemplazado_por_comprobante_nuevo");
+        if (archivado === false) {
+            await enviarSeguro(phone, esEs
+                ? "Recibido ✅\n\nTu comprobante será revisado manualmente en unos minutos."
+                : "Recebido ✅\n\nSeu comprovante será revisado manualmente em alguns minutos.");
+            await avisarAdminComprobanteCaducado(phone, cliente, "llegó otro comprobante y no se pudo archivar el anterior; revisar ambos en el chat");
+            return "";
+        }
+        if (archivado) await avisarAdminComprobanteCaducado(phone, archivado, "archivado en audit_logs al llegar uno nuevo");
+        cliente = await obtenerCliente(phone);
+    }
+
     const identidad         = extraerIdentidadComprobante(datos);
     const destinatarioMatch = calcularDestinatarioMatch(datos);
 
@@ -569,7 +604,8 @@ async function procesarComprobante(phone, pushName, cliente, datos, esEs) {
             destinatario: datos.destinatario ?? null,
             destinatarioMatch,
             bancoOrigen: datos.banco ?? null,
-            transaccionIdRaw: identidad.transaccionId ?? null
+            transaccionIdRaw: identidad.transaccionId ?? null,
+            recibidoAt: new Date().toISOString()
         },
         ...(datos.valor && !cliente.ultimo_monto && { monto: datos.valor })
     });

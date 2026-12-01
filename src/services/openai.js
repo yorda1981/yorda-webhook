@@ -2,7 +2,7 @@
 
 require("dotenv").config();
 
-const { guardarCliente, obtenerCliente, marcarSaludoPendiente, limpiarSaludoPendiente, limpiarContextoCorto, limpiarContextoPagoExpirado, limpiarMenuConversacionalObsoleto, limpiarTarjetaFrecuente } = require("./customer-memory");
+const { guardarCliente, obtenerCliente, marcarSaludoPendiente, limpiarSaludoPendiente, limpiarContextoCorto, limpiarContextoPagoExpirado, limpiarMenuConversacionalObsoleto, limpiarTarjetaFrecuente, archivarComprobantePendiente } = require("./customer-memory");
 const commercialContactMemory = require("./commercial-contact-memory");
 const { obtenerUltimaOperacion, obtenerPendienteCliente }                   = require("./operations");
 const { activarPausaHumana }                       = require("./webhook-guard");
@@ -11,7 +11,7 @@ const {
     esTarjetaDuplicada, esConsultaEntrega, esBareMontoValido, esEnvioNuevoSobreAbandonado, puedeCotizarBRL,
     clienteEstaOcupado, tieneContextoReemplazable, esFraseDeAbandonoExplicito,
     debeCompletarConMontoPendiente, debeConfirmarCotizacion, tieneTarjetaGuardada, esConsultaTasas, esIntencionSinMonto, esMensajeDeNegocio, yaAvisoEntregaReciente,
-    separarSaludo, esPedidoDePix, tieneOperacionEnCurso, contextoPagoConversacionalVencido, preguntaElMonto, esConsultaEstadoOperacion, esSeguimientoEntrega,
+    separarSaludo, esPedidoDePix, tieneOperacionEnCurso, contextoPagoConversacionalVencido, comprobanteStagingVigente, preguntaElMonto, esConsultaEstadoOperacion, esSeguimientoEntrega,
     contextoUtilizable, interpretarSeleccionOpcion, interpretarTarjetaPorPalabra, monedaPendienteDeContexto,
     esRechazoTarjeta, esPausaTemporal, esSenalConfusion, esCierreNatural, esPreguntaExploratoria,
     interpretarAccionRecarga,
@@ -230,6 +230,7 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
         // y se deja caer al resto del árbol (evita responder a un "cancela eso"
         // suelto de alguien sin ninguna conversación previa).
         if (esFraseDeAbandonoExplicito(txt) && (cliente?.estado || cliente?.comprobante_pendiente)) {
+            await archivarComprobantePendiente(phone, "abandono_explicito");
             await limpiarSesion(phone);
             const m = esEs ? "Listo, empezamos de nuevo 😊 ¿Qué necesitas?" : "Pronto, começamos de novo 😊 O que você precisa?";
             await enviarSeguro(phone, m);
@@ -341,6 +342,7 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
             const accion = interpretarAccionRecarga(txt);
 
             if (accion === "cancelar") {
+                await archivarComprobantePendiente(phone, "recarga_cancelada");
                 await limpiarSesion(phone);
                 const m = esEs ? "Listo, cancelé la recarga 😊 ¿Necesitas algo más?" : "Pronto, cancelei a recarga 😊 Precisa de mais algo?";
                 await enviarSeguro(phone, m);
@@ -414,7 +416,7 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
         }
 
         // ── Selección tipo (comprobante sin tipo) ──
-        if (cliente?.comprobante_pendiente && !cliente?.tipo_favorito && /^[123]$/.test(txt.trim())) {
+        if (comprobanteStagingVigente(cliente) && !cliente?.tipo_favorito && /^[123]$/.test(txt.trim())) {
             await guardarCliente({ phone, tipo: { "1": "brl_cup", "2": "usd_clasica", "3": "usd_prepago" }[txt.trim()] });
             await intentarCompletarOperacion(phone, pushName, await obtenerCliente(phone), esEs);
             return "";
@@ -466,7 +468,7 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
 
             await guardarTarjeta(phone, esTarjeta, null, null, cliente);
             const cli2 = await obtenerCliente(phone);
-            if (cli2.comprobante_pendiente) {
+            if (comprobanteStagingVigente(cli2)) {
                 // FIX LOOP: si no se puede completar (falta el monto), intentarCompletarOperacion
                 // ya pidió el dato que falta. NO seguir al reenvío de PIX.
                 await intentarCompletarOperacion(phone, pushName, cli2, esEs);
@@ -689,7 +691,10 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
             // nunca se pisa si ya existe una operación real pendiente.
             if (tieneContextoReemplazable(cliente)) {
                 const hayOperacionReal = cliente?.comprobante_pendiente ? !!(await obtenerPendienteCliente(phone)) : false;
-                if (!hayOperacionReal) await limpiarSesion(phone);
+                if (!hayOperacionReal) {
+                    await archivarComprobantePendiente(phone, "nuevo_envio_usd");
+                    await limpiarSesion(phone);
+                }
             }
 
             const esEfectivo = /efectivo|cash|vender|cambiar|comprar/.test(txt);
@@ -721,7 +726,10 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
         const hayOperacionRealBRL = (tieneContextoReemplazable(cliente) && cliente?.comprobante_pendiente)
             ? !!(await obtenerPendienteCliente(phone))
             : false;
-        if (esEnvioNuevoSobreAbandonado(cliente, montoValido, valorFinal, hayOperacionRealBRL)) await limpiarSesion(phone);
+        if (esEnvioNuevoSobreAbandonado(cliente, montoValido, valorFinal, hayOperacionRealBRL)) {
+            await archivarComprobantePendiente(phone, "nuevo_envio_sobre_abandonado");
+            await limpiarSesion(phone);
+        }
 
         if (hayContextoBRL && !esUSD && !esMLC && puedeCotizarBRL(cliente, montoValido, valorFinal, hayOperacionRealBRL))
             return await cotizarBRL(phone, pushName, valorFinal, lang, { budgetDeclared: presupuestoDeclarado }) || "";
@@ -1121,7 +1129,7 @@ async function manejarImagen(phone, pushName, cliente, imageUrl, lang, esEs) {
         if (det.valida && /^\d{15,16}$/.test(num)) {
             await guardarTarjeta(phone, num, det.titular, det.banco, cliente);
             const cli2 = await obtenerCliente(phone);
-            if (cli2.comprobante_pendiente) {
+            if (comprobanteStagingVigente(cli2)) {
                 // FIX LOOP: mismo caso que tarjeta por texto — no relanzar PIX.
                 await intentarCompletarOperacion(phone, pushName, cli2, esEs);
                 return "";

@@ -126,9 +126,26 @@ function esRespuestaSoloMonto(text) {
     return /^\s*r?\$?\s*\d{1,6}([.,]\d{1,2})?\s*(reales|reais|brl|r\$)?\s*$/i.test(text || "");
 }
 
+// Un comprobante en staging solo se asocia AUTOMÁTICAMENTE a una operación
+// dentro de la misma ventana de 2 h del pedido de PIX, contada desde que se
+// recibió (comprobante_datos.recibidoAt). Sin esa marca (staging anterior a
+// esta regla) se considera caducado. Caducado no significa descartado: la
+// evidencia se conserva y queda para revisión manual; solo deja de poder
+// adjuntarse a un envío nuevo con otro monto o tarjeta.
+const VIGENCIA_COMPROBANTE_STAGING_MS = 2 * 60 * 60 * 1000;
+function comprobanteStagingVigente(cliente, ahora = Date.now()) {
+    if (!cliente?.comprobante_pendiente) return false;
+    const ts = new Date(cliente?.comprobante_datos?.recibidoAt || NaN).getTime();
+    return Number.isFinite(ts) && ts <= ahora + 60 * 1000 && ahora - ts <= VIGENCIA_COMPROBANTE_STAGING_MS;
+}
+
+function comprobanteStagingCaducado(cliente, ahora = Date.now()) {
+    return !!cliente?.comprobante_pendiente && !comprobanteStagingVigente(cliente, ahora);
+}
+
 function debeCompletarConMontoPendiente(cliente, montoValido, text) {
     return !!(
-        cliente?.comprobante_pendiente &&
+        comprobanteStagingVigente(cliente) &&
         (cliente?.tarjeta || cliente?.tarjeta_frecuente) &&
         montoValido &&
         esRespuestaSoloMonto(text)
@@ -714,6 +731,8 @@ module.exports = {
     esPedidoDePix,
     tieneOperacionEnCurso,
     contextoPagoConversacionalVencido,
+    comprobanteStagingVigente,
+    comprobanteStagingCaducado,
     preguntaElMonto,
     yaAvisoEntregaReciente,
     CONTEXTO_CORTO_TTL_MS,

@@ -130,7 +130,8 @@ test("recargaSigueActiva: la consulta SQL incluye activa=true y la ventana de di
     const mundo = mockMundo(t, { recargaActivaAhora: true });
     mundo.customers.set("5511900030001", {
         phone: "5511900030001", ultimo_monto: 100, tipo_favorito: "recarga_nacional",
-        tarjeta_frecuente: "51234567", comprobante_pendiente: true
+        tarjeta_frecuente: "51234567", comprobante_pendiente: true,
+        comprobante_datos: { recibidoAt: new Date().toISOString() }
     });
     await intentarCompletarOperacion("5511900030001", "Cliente", await obtenerCliente("5511900030001"), true);
     assert.equal(mundo.llamadasRecargaSigueActiva, 1);
@@ -141,7 +142,8 @@ test("recarga sigue activa -> crea la operación con normalidad", async (t) => {
     const mundo = mockMundo(t, { recargaActivaAhora: true });
     mundo.customers.set("5511900030002", {
         phone: "5511900030002", ultimo_monto: 100, tipo_favorito: "recarga_nacional",
-        tarjeta_frecuente: "51234567", comprobante_pendiente: true
+        tarjeta_frecuente: "51234567", comprobante_pendiente: true,
+        comprobante_datos: { recibidoAt: new Date().toISOString() }
     });
     await intentarCompletarOperacion("5511900030002", "Cliente", await obtenerCliente("5511900030002"), true);
     assert.equal(mundo.operations.length, 1);
@@ -153,7 +155,8 @@ test("recarga vencida/desactivada justo antes de crear la operación -> NO crea 
     const mundo = mockMundo(t, { recargaActivaAhora: false });
     mundo.customers.set("5511900030003", {
         phone: "5511900030003", ultimo_monto: 145, tipo_favorito: "recarga_internacional",
-        tarjeta_frecuente: "51234568", comprobante_pendiente: true
+        tarjeta_frecuente: "51234568", comprobante_pendiente: true,
+        comprobante_datos: { recibidoAt: new Date().toISOString() }
     });
     const r = await intentarCompletarOperacion("5511900030003", "Cliente", await obtenerCliente("5511900030003"), true);
 
@@ -171,7 +174,8 @@ test("recarga vencida: también avisa al admin para seguimiento manual", async (
     const mundo = mockMundo(t, { recargaActivaAhora: false });
     mundo.customers.set("5511900030004", {
         phone: "5511900030004", ultimo_monto: 100, tipo_favorito: "recarga_nacional",
-        tarjeta_frecuente: "51234567", comprobante_pendiente: true
+        tarjeta_frecuente: "51234567", comprobante_pendiente: true,
+        comprobante_datos: { recibidoAt: new Date().toISOString() }
     });
     await intentarCompletarOperacion("5511900030004", "Cliente", await obtenerCliente("5511900030004"), true);
     const avisoAdmin = mensajesEnviados.find(m => m.phone === "5511900000999");
@@ -183,7 +187,8 @@ test("operación que NO es de recarga (brl_cup) -> nunca consulta recargaSigueAc
     const mundo = mockMundo(t, { recargaActivaAhora: false });
     mundo.customers.set("5511900030005", {
         phone: "5511900030005", ultimo_monto: 300, tipo_favorito: "brl_cup",
-        tarjeta_frecuente: "1111222233334444", comprobante_pendiente: true
+        tarjeta_frecuente: "1111222233334444", comprobante_pendiente: true,
+        comprobante_datos: { recibidoAt: new Date().toISOString() }
     });
     await intentarCompletarOperacion("5511900030005", "Cliente", await obtenerCliente("5511900030005"), true);
     assert.equal(mundo.llamadasRecargaSigueActiva, 0);
