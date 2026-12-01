@@ -15,6 +15,7 @@ const { fechaSaoPaulo, saoPauloLocalAUTC } = require("../../utils/timezone");
 const TIME_ZONE = "America/Sao_Paulo";
 const GROUP = "comercial";
 const MAX_PROMOTIONS_PER_DAY = 1;
+const MAX_GENERATION_ATTEMPTS = 3;
 const POLICY_VERSION = "commercial-auto-v1";
 const CATEGORY_NAMES = Object.freeze({
     "como-utilizar-yorda": "Cómo utilizar YORDA",
@@ -441,28 +442,46 @@ async function runDaily({ db = pool, now = new Date(), marketerConfig = null, ma
 
     const facts = factsByCategory.get(objective.category).facts;
     const llm = dependencies.llm || llmGateway;
-    let data;
-    try {
-        ({ data } = await llm.completeJson({
-            tarea: "redaccion", system: "Eres el responsable creativo de campañas comerciales de YORDA. Escribe para despertar interés y mover a una acción concreta, con tono humano, persuasivo y variado; no redactes respuestas de soporte. Redactas apertura, puente, afirmaciones y CTA. Solo las afirmaciones citadas pueden describir hechos de YORDA. No inventas hechos, condiciones ni cifras, no apruebas ni publicas.",
-            user: buildPrompt(objective.category, facts, objective, recentContent), temperature: 0.4,
-            contextMetrics: { marketerCategory: objective.category, verifiedFacts: facts.length, recentPublishedMessages: Math.min(recentContent.length, 6), clientRows: 0, operationRows: 0, fullConversationMessages: 0 },
-            responseSchema: marketerSchema(facts, objective.category)
-        }));
-    } catch (error) {
-        return { status: "RECHAZADO", category: objective.category, code: error.code || "MARKETER_GENERATION_FAILED",
-            reason: `La respuesta generativa no superó el esquema estricto: ${String(error.message || error).slice(0, 200)}` };
+    // Intentos acotados dentro del ciclo diario. Cada reintento recibe el motivo
+    // del rechazo anterior; si ninguno es válido, se registra y se espera al
+    // próximo ciclo. Los intentos fallidos no crean borradores.
+    const attempts = [];
+    let checked = null;
+    for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS && !checked; attempt++) {
+        const feedback = attempts.length ? `\nINTENTO ANTERIOR RECHAZADO (corrígelo sin repetirlo): ${attempts.at(-1).reason}` : "";
+        let data;
+        try {
+            ({ data } = await llm.completeJson({
+                tarea: "redaccion", system: "Eres el responsable creativo de campañas comerciales de YORDA. Escribe para despertar interés y mover a una acción concreta, con tono humano, persuasivo y variado; no redactes respuestas de soporte. Redactas apertura, puente, afirmaciones y CTA. Solo las afirmaciones citadas pueden describir hechos de YORDA. No inventas hechos, condiciones ni cifras, no apruebas ni publicas.",
+                user: buildPrompt(objective.category, facts, objective, recentContent) + feedback, temperature: 0.4 + 0.2 * (attempt - 1),
+                contextMetrics: { marketerCategory: objective.category, verifiedFacts: facts.length, recentPublishedMessages: Math.min(recentContent.length, 6), attempt, clientRows: 0, operationRows: 0, fullConversationMessages: 0 },
+                responseSchema: marketerSchema(facts, objective.category)
+            }));
+        } catch (error) {
+            // Fallo del proveedor o del límite diario de IA: reintentar no ayuda.
+            attempts.push({ attempt, code: error.code || "MARKETER_GENERATION_FAILED",
+                reason: `La respuesta generativa no superó el esquema estricto: ${String(error.message || error).slice(0, 200)}` });
+            break;
+        }
+        const candidate = validateGeneratedCampaign(objective.category, data, facts, factsByCategory.get(objective.category).referral);
+        if (!candidate.valid) {
+            attempts.push({ attempt, code: "MARKETER_CLAIM_VALIDATION", reason: candidate.errors.join(" ").slice(0, 400) });
+            continue;
+        }
+        if (await findRecentSimilarContent(candidate.content.body, db)) {
+            attempts.push({ attempt, code: "MARKETER_TOO_SIMILAR", reason: "El contenido es demasiado parecido a una publicación comercial publicada o programada en los últimos 30 días." });
+            continue;
+        }
+        checked = candidate;
     }
-    const checked = validateGeneratedCampaign(objective.category, data, facts, factsByCategory.get(objective.category).referral);
-    if (!checked.valid) {
-        return { status: "RECHAZADO", category: objective.category, code: "MARKETER_CLAIM_VALIDATION",
-            reason: checked.errors.join(" ").slice(0, 600) };
+    if (!checked) {
+        const last = attempts.at(-1);
+        return { status: "RECHAZADO", category: objective.category, code: last.code, attempts: attempts.length,
+            reason: attempts.map(item => `Intento ${item.attempt}: ${item.reason}`).join(" | ").slice(0, 900) };
     }
     const openingFallback = checked.openingFallback;
     const proposal = { ...checked.content, aporte: checked.aporte };
-
-    const similar = await findRecentSimilarContent(proposal.body, db);
-    const validationErrors = similar ? ["El contenido es demasiado parecido a otra pieza comercial de los últimos 30 días."] : [];
+    const validationErrors = [];
 
     const loaded = factsByCategory.get(objective.category);
     const metadata = {
@@ -704,7 +723,7 @@ async function cancelPendingPromotions(db = pool, reason = "El marketero está p
 }
 
 module.exports = {
-    TIME_ZONE, GROUP, MAX_PROMOTIONS_PER_DAY, POLICY_VERSION, CATEGORY_NAMES, CATEGORY_CTAS, FACTS,
+    TIME_ZONE, GROUP, MAX_PROMOTIONS_PER_DAY, MAX_GENERATION_ATTEMPTS, POLICY_VERSION, CATEGORY_NAMES, CATEGORY_CTAS, FACTS,
     assertSafeHook, marketerSchema, claimMatchesVerifiedFact, validateGeneratedCampaign, buildPrompt, buildCategoryContent, loadCategoryFacts, selectObjective,
     hasPromoForDay, runDaily, validateBeforePublish, getSnapshot, setSettings, cancelPendingPromotions,
     isActiveReferralConfig, referralBudget, similarityTokens, tokenSimilarity, stableJson,

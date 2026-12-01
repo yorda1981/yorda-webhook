@@ -257,3 +257,87 @@ test("el contador de publicaciones aceptadas conserva la clave camelCase que con
     const source = fs.readFileSync(path.join(__dirname, "..", "src/services/director/automatic-marketer.js"), "utf8");
     assert.match(source, /AS "providerAccepted"/);
 });
+
+function marketerHarness({ completeJson, now = new Date("2026-10-23T10:00:00Z") }) {
+    let draft = null;
+    const run = async (sql) => {
+        const q = String(sql).replace(/\s+/g, " ").trim();
+        if (q.startsWith("SELECT EXISTS")) return { rows: [{ exists: false }] };
+        if (/SELECT marketer_enabled,marketer_categories/.test(q)) return { rows: [{ marketer_enabled: true, marketer_categories: ["captacion"] }] };
+        return { rows: [] };
+    };
+    const db = { query: run, connect: async () => ({ query: run, release() {} }) };
+    const deps = {
+        destinations: { getDefaultDestination: async () => ({ destinationId: 2, type: "WHATSAPP_GROUP", active: true, validatedAt: now }) },
+        funnel: { obtenerResumen: async () => ({ sin_avance_observable_24h: 0 }) },
+        llm: { completeJson },
+        library: {
+            createDirectorDraft: async input => { draft = input; return { id: 5 }; },
+            getContentAsset: async () => ({ id: 5, estado: "BORRADOR", cuerpo: draft.cuerpo, grupo: draft.grupo,
+                categoria: draft.categoria, origenSistema: draft.origenSistema, revisionId: 1, fuentes: draft.fuentes }),
+            resolveDraft: async () => ({ changed: true })
+        },
+        scheduler: { schedulePublication: async () => ({ schedule: { scheduleId: 3 } }) }
+    };
+    return { args: { db, now, marketerConfig: { enabled: true, categories: ["captacion"], time: "18:00" } }, deps, getDraft: () => draft };
+}
+
+const VALID_CAMPAIGN = { gancho: "¿Quieres comparar con calma antes de enviar?",
+    puente: "A veces, tener claro lo que necesitas convierte una decisión grande en un paso más sencillo.",
+    afirmaciones: [{ hechoId: "quote_choices", texto: "Pide una cotización y revisa qué podría recibir tu familia antes de decidir." }],
+    llamadaAccion: "Cuéntanos cuánto estás pensando enviar", aporte: "Ayuda a conocer el resultado antes de decidir si continúa." };
+const INVALID_CAMPAIGN = { ...VALID_CAMPAIGN,
+    afirmaciones: [{ hechoId: "quote_choices", texto: "Pide una cotización con 10 % de descuento garantizado para tu familia." }] };
+
+test("un rechazo de validación se reintenta con el motivo y el segundo intento válido se programa", async () => {
+    const prompts = [];
+    const h = marketerHarness({ completeJson: async request => {
+        prompts.push(request.user);
+        return { data: prompts.length === 1 ? INVALID_CAMPAIGN : VALID_CAMPAIGN };
+    } });
+    const result = await marketer.runDaily(h.args, h.deps);
+    assert.equal(result.status, "PROGRAMADO");
+    assert.equal(prompts.length, 2);
+    assert.doesNotMatch(prompts[0], /INTENTO ANTERIOR RECHAZADO/);
+    assert.match(prompts[1], /INTENTO ANTERIOR RECHAZADO/);
+    assert.doesNotMatch(h.getDraft().cuerpo, /descuento/);
+});
+
+test("sin propuesta válida tras el máximo de intentos: no crea borrador, registra el motivo y espera al próximo ciclo", async () => {
+    let calls = 0;
+    const h = marketerHarness({ completeJson: async () => { calls++; return { data: INVALID_CAMPAIGN }; } });
+    const result = await marketer.runDaily(h.args, h.deps);
+    assert.equal(result.status, "RECHAZADO");
+    assert.equal(calls, marketer.MAX_GENERATION_ATTEMPTS);
+    assert.equal(result.attempts, marketer.MAX_GENERATION_ATTEMPTS);
+    assert.match(result.reason, /Intento 1: .*Intento 3: /);
+    assert.equal(h.getDraft(), null);
+});
+
+test("contenido parecido a una publicación real se reintenta y no se publica duplicado", async () => {
+    let calls = 0;
+    const h = marketerHarness({ completeJson: async () => { calls++; return { data: VALID_CAMPAIGN }; } });
+    const published = await (async () => {
+        const probe = marketerHarness({ completeJson: async () => ({ data: VALID_CAMPAIGN }) });
+        await marketer.runDaily(probe.args, probe.deps);
+        return probe.getDraft().cuerpo;
+    })();
+    const baseQuery = h.args.db.query;
+    h.args.db.query = async (sql, params) => /FROM content_publications cp/.test(String(sql)) && /cuerpo_renderizado/.test(String(sql))
+        ? { rows: [{ categoria: "captacion", enfoque: "", cuerpo: published, relevante_at: "2026-10-22T21:00:00Z" }] }
+        : baseQuery(sql, params);
+    const result = await marketer.runDaily(h.args, h.deps);
+    assert.equal(result.status, "RECHAZADO");
+    assert.equal(result.code, "MARKETER_TOO_SIMILAR");
+    assert.equal(calls, marketer.MAX_GENERATION_ATTEMPTS);
+    assert.equal(h.getDraft(), null);
+});
+
+test("un fallo del proveedor de IA o del límite diario no se reintenta", async () => {
+    let calls = 0;
+    const h = marketerHarness({ completeJson: async () => { calls++; throw Object.assign(new Error("límite diario"), { code: "AI_DAILY_LIMIT" }); } });
+    const result = await marketer.runDaily(h.args, h.deps);
+    assert.equal(result.status, "RECHAZADO");
+    assert.equal(result.code, "AI_DAILY_LIMIT");
+    assert.equal(calls, 1);
+});
