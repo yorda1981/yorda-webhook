@@ -341,3 +341,44 @@ test("un fallo del proveedor de IA o del límite diario no se reintenta", async 
     assert.equal(result.code, "AI_DAILY_LIMIT");
     assert.equal(calls, 1);
 });
+
+test("opciones de recepción usa un único hecho natural y bloquea modalidades no vigentes", async () => {
+    const reception = await marketer.loadCategoryFacts("opciones-recepcion", { query: async () => ({ rows: [{ brl_0: 178, usd1: 5.5, usd2: 0, mlc: 0, efectivo: 0 }] }) });
+    assert.equal(reception.facts.length, 1);
+    assert.doesNotMatch(reception.facts[0].text, /contempla/);
+    assert.match(reception.facts[0].text, /CUP a tarjeta y USD a tarjeta\./);
+    const fact = reception.facts[0];
+    assert.equal(marketer.claimMatchesVerifiedFact("Tu familia puede recibir CUP a tarjeta o USD a tarjeta.", fact), true);
+    assert.equal(marketer.claimMatchesVerifiedFact("Tu familia puede recibir MLC a tarjeta sin complicarse.", fact), false);
+    assert.equal(marketer.claimMatchesVerifiedFact("Tu familia puede recibir en efectivo cuando quiera.", fact), false);
+});
+
+test("expresiones comerciales ambiguas se rechazan en afirmaciones, puente y CTA", () => {
+    const fact = marketer.FACTS.captacion.find(item => item.id === "quote_choices");
+    assert.equal(marketer.claimMatchesVerifiedFact("Pide una cotización y revisa con seguridad qué podría recibir tu familia.", fact), false);
+    const base = { gancho: "¿Quieres comparar con calma antes de enviar?",
+        puente: "A veces, tener claro lo que necesitas convierte una decisión grande en un paso más sencillo.",
+        afirmaciones: [{ hechoId: "quote_choices", texto: "Pide una cotización y revisa qué podría recibir tu familia antes de decidir." }],
+        llamadaAccion: "Cuéntanos cuánto estás pensando enviar", aporte: "Ayuda a conocer el resultado antes de decidir si continúa." };
+    assert.equal(marketer.validateGeneratedCampaign("captacion", base, marketer.FACTS.captacion).valid, true);
+    assert.equal(marketer.validateGeneratedCampaign("captacion", { ...base, llamadaAccion: "Solicita una cotización y avanza con seguridad" }, marketer.FACTS.captacion).valid, false);
+    assert.equal(marketer.validateGeneratedCampaign("captacion", { ...base, llamadaAccion: "Solicita una cotización que se adapte a tus necesidades" }, marketer.FACTS.captacion).valid, false);
+    assert.equal(marketer.validateGeneratedCampaign("captacion", { ...base, puente: "Cada elección te acerca a la tranquilidad financiera que buscas." }, marketer.FACTS.captacion).valid, false);
+});
+
+test("una CTA con varias frases o exclamación conserva su puntuación y la ruta oficial va aparte", () => {
+    const facts = marketer.FACTS["como-utilizar-yorda"];
+    const claims = [{ hechoId: "quote_amount", texto: "Dile al bot cuánto quieres enviar para solicitar la cotización." }];
+    const compound = marketer.buildCategoryContent("como-utilizar-yorda", "¿Prefieres conocer los pasos antes de comenzar?",
+        "A veces, el primer paso es poner en claro lo que necesitas.", claims, facts,
+        "Si necesitas aclarar los pasos, pregunta. ¡Estamos aquí para ayudarte!");
+    assert.match(compound.body, /¡Estamos aquí para ayudarte!\n\nEscríbenos por privado al bot oficial de YORDA\.$/);
+    const simple = marketer.buildCategoryContent("como-utilizar-yorda", "¿Prefieres conocer los pasos antes de comenzar?",
+        "A veces, el primer paso es poner en claro lo que necesitas.", claims, facts, "Pregunta al bot por los pasos");
+    assert.match(simple.body, /Pregunta al bot por los pasos por privado al bot oficial de YORDA\.$/);
+    const base = { gancho: "¿Quieres comparar con calma antes de enviar?",
+        puente: "Y si pudieras avanzar sabiendo que cada parte está respaldada por una atención cuidadosa.",
+        afirmaciones: [{ hechoId: "quote_choices", texto: "Pide una cotización y revisa qué podría recibir tu familia antes de decidir." }],
+        llamadaAccion: "Cuéntanos cuánto estás pensando enviar", aporte: "Ayuda a conocer el resultado antes de decidir si continúa." };
+    assert.equal(marketer.validateGeneratedCampaign("captacion", base, marketer.FACTS.captacion).valid, false);
+});

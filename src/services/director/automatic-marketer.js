@@ -79,8 +79,8 @@ const CLAIM_ANCHORS = Object.freeze({
     share_personal_link: [/bot/i, /enlace|c[oó]digo/i, /comp[aá]rt|recomend|invitar/i]
 });
 
-const UNSUPPORTED_CLAIM = /(?:\bR\$|\bBRL\b|\d|descuent|bonific|gratis|sin costo|sin compromiso|comisi[oó]n|tasa|cotizaci[oó]n garantiz|garantiz|inmediat|\bminut|\bsegund|plazo|d[ií]as|horas|seguridad absoluta|sin riesgo|mejor|l[ií]der|n[uú]mero uno|siempre|nunca|urgente|solo por hoy|[uú]ltima oportunidad|testimonio|r[aá]pid|f[aá]cil|sencill|confiable|segur[oa]|econ[oó]mic|barat|sin complic|ahorr|beneficio|ventaja|adicional|\bextra\b|\bVIP\b|\bpremium\b)/i;
-const BRIDGE_UNVERIFIED = /(?:\bYORDA\b|\bCuba\b|\bPIX\b|\bCUP\b|\bUSD\b|\bMLC\b|\bR\$|\d|cotiz|tasa|descuent|comisi[oó]n|entreg|remesa|transfer|garant|disponible|flexibil|prefer|modalidad|opci[oó]n|se adapta|a tu medida|r[aá]pid|segur|beneficio|promo|enlace|referid|bot oficial)/i;
+const UNSUPPORTED_CLAIM = /(?:\bR\$|\bBRL\b|\d|descuent|bonific|gratis|sin costo|sin compromiso|comisi[oó]n|tasa|cotizaci[oó]n garantiz|garantiz|inmediat|\bminut|\bsegund|plazo|d[ií]as|horas|seguridad absoluta|sin riesgo|mejor|l[ií]der|n[uú]mero uno|siempre|nunca|urgente|solo por hoy|[uú]ltima oportunidad|testimonio|r[aá]pid|f[aá]cil|sencill|confiable|segur\w*|se adapt|a tu medida|sin preocupaci|tranquilidad financiera|confianza total|sin problemas|econ[oó]mic|barat|sin complic|ahorr|beneficio|ventaja|adicional|\bextra\b|\bVIP\b|\bpremium\b)/i;
+const BRIDGE_UNVERIFIED = /(?:\bYORDA\b|\bCuba\b|\bPIX\b|\bCUP\b|\bUSD\b|\bMLC\b|\bR\$|\d|cotiz|tasa|descuent|comisi[oó]n|entreg|remesa|transfer|garant|disponible|flexibil|prefer|modalidad|opci[oó]n|se adapt|a tu medida|sin preocupaci|tranquilidad financiera|confianza total|sin problemas|respald|compromis|atenci[oó]n|nuestr[oa]s? (?:proceso|servicio|equipo)|r[aá]pid|segur|beneficio|promo|enlace|referid|bot oficial)/i;
 const CTA_ACTION = /(?:pide|solicita|consulta|pregunta|escribe|cu[eé]ntanos|comparte|recomienda|inicia|revisa|descubr|conoc|env[ií]a|habla|averigua|cotiza|aclara|invita|comprueba|explora|entiende|resuelve|quieres|te gustar[ií]a)/i;
 
 const FACTS = Object.freeze({
@@ -220,9 +220,12 @@ function claimMatchesVerifiedFact(claim, fact) {
     const moneyTerms = text.match(/\b(?:CUP|USD|MLC|PIX)\b/gi) || [];
     if (moneyTerms.some(term => !new RegExp(`\\b${term}\\b`, "i").test(fact.text))) return false;
     if (fact.id.startsWith("mode_")) {
-        const modality = fact.text.replace(/^La configuración actual contempla\s+/i, "").replace(/\.$/, "");
-        const terms = modality.toLocaleLowerCase("es").match(/[a-záéíóúñ]+/gi) || [];
-        return terms.filter(term => term.length > 2).every(term => new RegExp(`\\b${term}\\b`, "i").test(text));
+        // Basta con nombrar completa al menos una modalidad vigente; los
+        // términos controlados de arriba impiden citar una que no esté activa.
+        const modes = Array.isArray(fact.modes) && fact.modes.length ? fact.modes
+            : [fact.text.replace(/^La configuración actual contempla\s+/i, "").replace(/\.$/, "")];
+        return modes.some(mode => (mode.toLocaleLowerCase("es").match(/[a-záéíóúñ]+/gi) || [])
+            .filter(term => term.length > 2).every(term => new RegExp(`\\b${term}\\b`, "i").test(text)));
     }
     const anchors = CLAIM_ANCHORS[fact.id];
     return Boolean(anchors?.every(pattern => pattern.test(text)));
@@ -242,6 +245,7 @@ function buildPrompt(category, facts, objective, recent = []) {
         `Objetivo comercial respaldado: ${objective.reason}.`,
         "Escribe una campaña completa, natural y persuasiva, no una respuesta de soporte. Varía el enfoque, la estructura y la longitud según el objetivo. Devuelve: apertura, puente emocional breve, afirmaciones comerciales y CTA.",
         "El puente solo puede ser retórico o motivacional; no puede afirmar nada sobre YORDA, el servicio, tasas, pagos, beneficios, entregas o condiciones. Cada afirmación factual debe ir en afirmaciones con el ID de hecho que la respalda. Puedes redactarla con tus propias palabras, pero conserva todos los conceptos verificables del hecho. El código comprobará esos conceptos y rechazará cifras, promesas y condiciones no autorizadas.",
+        "Evita expresiones ambiguas o de garantía implícita (por ejemplo «con seguridad», «sin preocupaciones», «a tu medida», «se adapta a tus necesidades») y no repitas la misma estructura de frase en varias afirmaciones.",
         "La CTA debe ser una acción concreta apropiada para el objetivo. No inventes precios, tasas, descuentos, comisiones, plazos, garantías, modalidades, urgencia, enlaces ni testimonios. No uses lenguaje de soporte como 'responde 1'.",
         `OBJETIVOS DE CTA permitidos (elige uno y redacta una CTA natural): ${JSON.stringify(ctas.map(({ id, goal }) => ({ id, goal })))}`,
         `PUBLICACIONES RECIENTES (no repitas categoría, enfoque, apertura ni CTA): ${JSON.stringify(summarizeRecentMessages(recent))}`,
@@ -275,7 +279,15 @@ function buildCategoryContent(category, hook, bridge, claims, facts, ctaText, ex
         const expiry = new Intl.DateTimeFormat("es-BR", { dateStyle: "short", timeZone: TIME_ZONE }).format(new Date(config.expires_at));
         lines.push(`Recompensa configurada: ${Number(config.reward_pct)} % de la primera remesa válida del referido, con un máximo de R$ ${Number(config.max_reward_brl).toFixed(2)}. Programa vigente hasta ${expiry}, sujeto al presupuesto disponible y a la validación de la operación.`);
     }
-    lines.push(`${cta.replace(/[.!?…]*$/, "")}${officialRoute}.`);
+    // Una CTA de una frase se completa con la ruta oficial; si tiene varias
+    // frases o exclamaciones, la ruta va aparte para no romper la puntuación.
+    const compoundCta = /[.!?…]\s+\S/.test(cta) || /[¡!]/.test(cta);
+    if (compoundCta && officialRoute) {
+        lines.push(/[.!?…]$/.test(cta) ? cta : `${cta}.`);
+        lines.push("Escríbenos por privado al bot oficial de YORDA.");
+    } else {
+        lines.push(`${cta.replace(/[.!?…]*$/, "")}${officialRoute}.`);
+    }
     const body = lines.join("\n\n");
     if (body.length < 180 || body.length > 1500) throw marketerError("La publicación queda fuera del rango de longitud permitido.", 422);
     if (/https?:\/\/|www\.|wa\.me|\+\d{5,}/i.test(body)) throw marketerError("La publicación contiene un enlace o teléfono no validado.", 422);
@@ -343,7 +355,10 @@ async function loadCategoryFacts(category, db = pool, now = new Date(), dependen
         if (Number(row.mlc) > 0) modes.push("MLC a tarjeta");
         if (Number(row.efectivo) > 0) modes.push("entrega en efectivo");
         if (!modes.length) return { available: false, reason: "No hay modalidades de recepción verificables en las tasas actuales." };
-        const facts = modes.map((text, index) => ({ id: `mode_${index + 1}`, text: `La configuración actual contempla ${text}.` }));
+        // Un solo hecho con todas las modalidades vigentes: evita publicaciones
+        // con una frase idéntica repetida por cada modalidad.
+        const list = modes.length > 1 ? `${modes.slice(0, -1).join(", ")} y ${modes.at(-1)}` : modes[0];
+        const facts = [{ id: "mode_1", text: `Quien recibe en Cuba puede hacerlo por estas vías: ${list}.`, modes: [...modes] }];
         return { available: true, facts, offeringSnapshot: modes };
     }
     const facts = FACTS[category];
