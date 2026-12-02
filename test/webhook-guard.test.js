@@ -291,3 +291,22 @@ test("pausa leída antes y la DB luego dice vencida -> manda la DB (sin pausa)",
     hasta = new Date(Date.now() - 1000);
     assert.equal(await enPausaHumana("5511900001212"), false);
 });
+
+test("adjunto ya guardado como DEFERRED por la deduplicación cuenta como conservado (no falsa alarma)", async (t) => {
+    const sqls = [];
+    t.mock.method(pool, "query", async (sql, params) => {
+        sqls.push(sql);
+        if (/^\s*UPDATE webhook_events/.test(sql)) return { rows: [] }; // media_status ya no es NULL
+        if (/SELECT 1 FROM webhook_events/.test(sql)) return { rows: [{ "?column?": 1 }] };
+        return { rows: [] };
+    });
+    const datos = { phone: "5511988887777", payload: { mediaUrl: "https://media.test/proof.jpg", messageType: "image" } };
+    assert.equal(await conservarAdjuntoSiPausado("media-ya-diferido", datos), true);
+    assert.equal(sqls.length, 2);
+});
+
+test("adjunto no persistido en ninguna de las dos rutas sigue reportándose como no conservado", async (t) => {
+    t.mock.method(pool, "query", async () => ({ rows: [] }));
+    const datos = { phone: "5511988887777", payload: { mediaUrl: "https://media.test/proof.jpg", messageType: "image" } };
+    assert.equal(await conservarAdjuntoSiPausado("media-perdido", datos), false);
+});

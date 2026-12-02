@@ -124,7 +124,14 @@ async function conservarAdjuntoSiPausado(messageId, multimediaPausada) {
           AND w.media_status IS NULL
         RETURNING w.message_id
     `, [messageId, multimediaPausada.phone, JSON.stringify(multimediaPausada.payload)]);
-    return rows.length > 0;
+    if (rows.length > 0) return true;
+    // yaFueProcesado ya lo guarda como DEFERRED cuando la pausa estaba activa
+    // al registrar el evento (el caso normal): eso también es persistencia.
+    const existing = await pool.query(
+        "SELECT 1 FROM webhook_events WHERE message_id = $1 AND media_phone = $2 AND media_status = 'DEFERRED'",
+        [messageId, multimediaPausada.phone]
+    );
+    return existing.rows.length > 0;
 }
 
 async function marcarAdjuntoDiferido(messageId, estado) {
