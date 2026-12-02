@@ -8,8 +8,13 @@ const promotionCalculator = require("./promotion-calculator");
 const referralEconomics = require("./referral-economics");
 const customerAcquisition = require("../customer-acquisition");
 const { conLockExclusivo } = require("../job-lock");
+const { fechaSaoPaulo } = require("../../utils/timezone");
 
-const REVIEW_INTERVAL_MS = 60 * 60 * 1000;
+// Cada 6 h: el análisis usa ventanas de 24 h, 7 y 30 días. Revisarlo cada
+// hora repetía la misma pregunta (en producción, 181 llamadas en 30 días sin
+// ninguna decisión nueva) y agotaba el límite diario compartido con el
+// Director y el marketero.
+const REVIEW_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const MIN_CHANGE_ADVANTAGE = 20;
 const MIN_IMPACT_LEAD = 10;
 const CHANGE_REASONS = new Set([
@@ -607,10 +612,25 @@ async function evaluateBestDecision(dependencies = {}) {
     return result;
 }
 
+function isDailyAiLimit(error) {
+    return /^DIRECTOR_DAILY_/.test(String(error?.code || ""));
+}
+
 async function refreshBestDecision(dependencies = {}) {
     const runLocked = dependencies.runLocked || (fn => conLockExclusivo("mejorDecisionDisponible", fn));
     let evaluation = null;
-    const ran = await runLocked(async () => { evaluation = await evaluateBestDecision(dependencies); });
+    let dailyLimit = null;
+    const ran = await runLocked(async () => {
+        try { evaluation = await evaluateBestDecision(dependencies); }
+        catch (error) {
+            // El límite diario es un estado esperado, no un fallo del job.
+            if (!isDailyAiLimit(error)) throw error;
+            dailyLimit = error.code;
+        }
+    });
+    if (dailyLimit) {
+        return { decision: await getBestDecision(dependencies.pool || pool), changed: false, reason: "LIMITE_DIARIO_IA", code: dailyLimit };
+    }
     if (evaluation) return evaluation;
     return { decision: await getBestDecision(dependencies.pool || pool), changed: false, reason: ran === false ? "EN_CURSO" : "SIN_CAMBIOS" };
 }
@@ -630,7 +650,24 @@ async function closeDecision(rawId, action, db = pool) {
 
 function startBestDecision(dependencies = {}) {
     if (!env.DIRECTOR_ENABLED) return null;
-    const tick = () => refreshBestDecision(dependencies).catch(error => console.error("❌ Mejor Decisión Disponible:", error.message));
+    // Alcanzado el límite diario de IA, no se vuelve a intentar hasta el
+    // próximo día de São Paulo (antes: un intento bloqueado y un ❌ por hora).
+    let limitDay = null;
+    const tick = async () => {
+        const today = fechaSaoPaulo(dependencies.now ? dependencies.now() : new Date());
+        if (limitDay === today) return { skipped: "LIMITE_DIARIO_IA" };
+        try {
+            const result = await (dependencies.refresh || refreshBestDecision)(dependencies);
+            if (result?.reason === "LIMITE_DIARIO_IA") {
+                limitDay = today;
+                console.log(`ℹ️ Mejor Decisión Disponible: límite diario de IA alcanzado (${result.code}); se reanuda mañana.`);
+            }
+            return result;
+        } catch (error) {
+            console.error("❌ Mejor Decisión Disponible:", error.message);
+            return null;
+        }
+    };
     const first = setTimeout(tick, dependencies.initialDelayMs ?? 5 * 60 * 1000);
     const timer = setInterval(tick, dependencies.intervalMs || REVIEW_INTERVAL_MS);
     for (const handle of [first, timer]) if (typeof handle.unref === "function") handle.unref();
@@ -642,5 +679,5 @@ module.exports = {
     buildDecisionContext, compactPromotionEvidence,
     snapshotFacts, commercialOutcomeMetrics, withOutcomeObservation, mechanismsAreDistinct, mapDecision, normalizeProposal,
     opportunityCoverageValid, prepareMandatoryComparison, generateCommercialProposal, replacementAllowed, applyProposal, getBestDecision, evaluateBestDecision,
-    referralCandidateEvaluated, refreshBestDecision, closeDecision, startBestDecision
+    referralCandidateEvaluated, refreshBestDecision, closeDecision, startBestDecision, REVIEW_INTERVAL_MS
 };
