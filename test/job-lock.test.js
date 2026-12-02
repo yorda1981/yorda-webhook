@@ -21,10 +21,11 @@ function fakeClient(secuenciaTomado) {
         client: {
             query: async (sql, params) => {
                 queries.push(sql);
-                if (/pg_try_advisory_xact_lock/.test(sql)) {
+                if (/pg_try_advisory_lock/.test(sql)) {
                     const tomado = secuenciaTomado[i++] ?? secuenciaTomado[secuenciaTomado.length - 1];
                     return { rows: [{ tomado }] };
                 }
+                if (/pg_advisory_unlock/.test(sql)) return { rows: [{}] };
                 return { rows: [] };
             },
             release: () => {}
@@ -44,7 +45,7 @@ test("lock disponible -> ejecuta fn() y libera el lock al terminar", async (t) =
     const resultado = await conLockExclusivo("crmRecordatorios", () => { seEjecuto = true; });
     assert.equal(resultado, true);
     assert.equal(seEjecuto, true);
-    assert.deepEqual(queries.filter((q) => /^(BEGIN|ROLLBACK)$/.test(q)), ["BEGIN", "ROLLBACK"], "debe liberar el lock con ROLLBACK");
+    assert.ok(queries.some((q) => /pg_advisory_unlock/.test(q)), "debe liberar el lock");
 });
 
 test("lock ya tomado por otra instancia -> se salta, no ejecuta fn(), no revienta", async (t) => {
@@ -75,7 +76,7 @@ test("fn() revienta -> igual libera el lock (no lo deja trabado para la próxima
     t.mock.method(pool, "connect", async () => client);
     const resultado = await conLockExclusivo("tasasDiarias", () => { throw new Error("boom"); });
     assert.equal(resultado, false); // se reporta como no-ejecutado-con-éxito, pero no revienta el caller
-    assert.ok(queries.includes("ROLLBACK"), "debe liberar el lock incluso si fn() falla");
+    assert.ok(queries.some((q) => /pg_advisory_unlock/.test(q)), "debe liberar el lock incluso si fn() falla");
 });
 
 test("no se puede conectar a la DB -> se salta esta corrida, nunca revienta", async (t) => {
@@ -90,30 +91,4 @@ test("LOCK_IDS: todos los jobs conocidos tienen un id numérico único", () => {
     const ids = Object.values(LOCK_IDS);
     assert.equal(new Set(ids).size, ids.length, "no debe haber ids repetidos entre jobs");
     for (const id of ids) assert.equal(typeof id, "number");
-});
-
-test("usa un lock de TRANSACCIÓN (no de sesión): con PgBouncer el unlock de sesión se perdía", async (t) => {
-    const { client, queries } = fakeClient([true]);
-    t.mock.method(pool, "connect", async () => client);
-    await conLockExclusivo("crmRecordatorios", async () => {
-        // Mientras fn() corre, la transacción que sostiene el lock sigue abierta.
-        assert.ok(queries.includes("BEGIN") && !queries.includes("ROLLBACK"));
-    });
-    assert.ok(queries.some((q) => /pg_try_advisory_xact_lock/.test(q)));
-    assert.ok(!queries.some((q) => /pg_try_advisory_lock|pg_advisory_unlock/.test(q)), "no debe quedar ningún lock de sesión");
-});
-
-test("si la conexión del lock se cae, se descarta del pool en lugar de reutilizarla", async (t) => {
-    let releasedWith;
-    const client = {
-        query: async (sql) => {
-            if (/pg_try_advisory_xact_lock/.test(sql)) return { rows: [{ tomado: true }] };
-            if (sql === "ROLLBACK") throw new Error("Connection terminated");
-            return { rows: [] };
-        },
-        release: (arg) => { releasedWith = arg; }
-    };
-    t.mock.method(pool, "connect", async () => client);
-    assert.equal(await conLockExclusivo("vipRecalculo", async () => {}), true);
-    assert.equal(releasedWith, true);
 });

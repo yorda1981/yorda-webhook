@@ -3,7 +3,6 @@
 const pool = require("../../db");
 const contactMemory = require("./commercial-contact-memory");
 const { enviarMensaje } = require("./zapi");
-const { conLockTransaccional } = require("./job-lock");
 
 const TIME_ZONE = "America/Sao_Paulo";
 const MAX_DAILY_LIMIT = 10;
@@ -158,24 +157,18 @@ async function validateQueuedContact(client, row, now = new Date()) {
     return null;
 }
 
-// El worker se serializa con un lock de transacción en una conexión aparte
-// (ver job-lock.js): el lock de sesión anterior se filtraba con PgBouncer y
-// dejaba colgados setPaused/updateSettings, que esperan esta misma clave.
 async function processNext(dependencies = {}) {
     const db = dependencies.pool || pool;
-    const { tomado, valor } = await conLockTransaccional(db,
-        "SELECT pg_try_advisory_xact_lock(hashtext($1)) AS tomado", [WORKER_LOCK],
-        () => processNextLocked(dependencies, db));
-    return tomado ? valor : { sent: false, code: "WORKER_BUSY" };
-}
-
-async function processNextLocked(dependencies, db) {
     const send = dependencies.sendFn || enviarMensaje;
     const memory = dependencies.contactMemory || contactMemory;
     const now = dependencies.now ? new Date(dependencies.now) : new Date();
     const client = await db.connect();
+    let lockHeld = false;
     let row = null;
     try {
+        const lock = await client.query("SELECT pg_try_advisory_lock(hashtext($1)) AS locked", [WORKER_LOCK]);
+        lockHeld = lock.rows[0]?.locked === true;
+        if (!lockHeld) return { sent: false, code: "WORKER_BUSY" };
         await client.query(`WITH stale AS (
                 UPDATE commercial_outbound_queue SET state='UNKNOWN',updated_at=NOW(),error='Proceso interrumpido durante el envío; estado incierto, no se reintentó.'
                 WHERE state='SENDING' AND claimed_at < NOW() - INTERVAL '3 minutes' RETURNING recovery_attempt_id
@@ -236,6 +229,7 @@ async function processNextLocked(dependencies, db) {
         }
         throw error;
     } finally {
+        if (lockHeld) await client.query("SELECT pg_advisory_unlock(hashtext($1))", [WORKER_LOCK]).catch(() => {});
         client.release();
     }
 }
