@@ -14,7 +14,7 @@ function workerDb({ paused = false, sentToday = 0, lastSent = null, state = "PEN
         async connect() {
             return { async query(sql, params = []) {
                 const q = String(sql).replace(/\s+/g, " ").trim();
-                if (/pg_try_advisory_lock/.test(q)) return { rows: [{ locked: true }] };
+                if (/pg_try_advisory_xact_lock/.test(q)) return { rows: [{ tomado: true }] };
                 if (/pg_advisory_unlock/.test(q) || /^(BEGIN|COMMIT|ROLLBACK)/.test(q)) return { rows: [] };
                 if (/UPDATE commercial_outbound_queue SET state='UNKNOWN'/.test(q)) return { rows: [] };
                 if (/SELECT \* FROM commercial_outbound_settings/.test(q)) return { rows: [settings] };
