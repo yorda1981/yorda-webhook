@@ -9,7 +9,7 @@
 // ─────────────────────────────────────────
 
 const pool = require("../../db");
-const { log, enmascararTelefono } = require("../utils/structured-logger");
+const { log } = require("../utils/structured-logger");
 
 // ── DEDUPLICACIÓN DE messageId ──
 //
@@ -231,7 +231,7 @@ async function activarPausaHumana(phone) {
                 updated_at  = NOW()
         `, [phone, MINUTOS_PAUSA]);
         ULTIMA_PAUSA_CACHE.set(phone, ahora);
-        console.log(`⏸️ Pausa humana (PG): ${MINUTOS_PAUSA} min → ${enmascararTelefono(phone)}`);
+        console.log(`⏸️ Pausa humana (PG): ${MINUTOS_PAUSA} min → ${phone}`);
     } catch (e) {
         // La pausa queda igual registrada en memoria (PAUSAS_CONOCIDAS) y el
         // próximo mensaje del operador vuelve a intentar persistirla.

@@ -22,7 +22,7 @@ const { enviarSeguro, getAdminPhone, getPIXKey, getPIXHolder, getPIXBank, getPIX
 const { yaFueProcesado, activarPausaHumana, enPausaHumana, obtenerPausaHumanaHasta, isNonConversationNotification, limpiarWebhookEventsViejos, reclamarAdjuntosDiferidos, conservarAdjuntoSiPausado, marcarAdjuntoDiferido, devolverAdjuntoACola } = require("./src/services/webhook-guard");
 const { verificarSecretoWebhook, validarPayloadWebhook, describirWebhookAuth } = require("./src/middleware/webhook-security");
 const { conLockExclusivo } = require("./src/services/job-lock");
-const { log, enmascararTelefono } = require("./src/utils/structured-logger");
+const { log } = require("./src/utils/structured-logger");
 const { saoPauloLocalAUTC } = require("./src/utils/timezone");
 const { mensajeConfirmarOperacion, mensajeCompletarOperacion } = require("./src/services/operation-messages");
 const { adminReadLimiter, adminWriteLimiter } = require("./src/middleware/admin-rate-limiters");
@@ -324,7 +324,7 @@ app.post("/webhook", verificarSecretoWebhook, webhookLimiter, validarPayloadWebh
         // de gatillos ni a la pausa humana. No borra ni toca nada de
         // customers/operations/entregas — ver src/services/blocked-numbers.js.
         if (await blockedNumbers.estaBloqueado(phoneRaw)) {
-            console.log(`🚫 Número bloqueado, sin respuesta: ${enmascararTelefono(phoneRaw)}`);
+            console.log(`🚫 Número bloqueado, sin respuesta: ${phoneRaw}`);
             if (esAdjunto && messageId) await marcarAdjuntoDiferido(messageId, "IGNORED").catch(() => {});
             return;
         }
@@ -339,7 +339,7 @@ app.post("/webhook", verificarSecretoWebhook, webhookLimiter, validarPayloadWebh
         const pauseText = body.text?.message || body.body || body.caption || "";
         const referralLinkRequestDuringPause = customerAcquisition.isReferralLinkRequest(pauseText);
         if (await enPausaHumana(phoneRaw) && !referralLinkRequestDuringPause) {
-            console.log(`🤫 BOT SILENCIADO PARA ${enmascararTelefono(phoneRaw)}`);
+            console.log(`🤫 BOT SILENCIADO PARA ${phoneRaw}`);
             if (esAdjunto && messageId) {
                 const guardado = await conservarAdjuntoSiPausado(messageId, datosAdjuntoPausado).catch(error => {
                     console.error("❌ No se pudo conservar el adjunto durante la pausa humana:", error.message);
@@ -732,7 +732,7 @@ app.post("/admin/confirmar-operacion/:id", adminWriteLimiter, verificarToken, as
 
         const { enviarMensaje } = require("./src/services/zapi");
         const notificado = await enviarMensaje(operacion.phone, mensajeConfirmarOperacion(operacion));
-        if (!notificado) console.error(`⚠️ No se pudo notificar al cliente de la operación #${operacion.id} (phone: ${enmascararTelefono(operacion.phone)})`);
+        if (!notificado) console.error(`⚠️ No se pudo notificar al cliente de la operación #${operacion.id} (phone: ${operacion.phone})`);
 
         // Operadores de Transferencias (sección D): el pago YA está
         // verificado por el admin en este punto (confirmar = "vamos a
@@ -768,7 +768,7 @@ app.post("/admin/completar-operacion/:id", adminWriteLimiter, verificarToken, as
 
         const { enviarMensaje } = require("./src/services/zapi");
         const notificado = await enviarMensaje(operacion.phone, mensajeCompletarOperacion(operacion));
-        if (!notificado) console.error(`⚠️ No se pudo notificar al cliente de la operación #${operacion.id} (phone: ${enmascararTelefono(operacion.phone)})`);
+        if (!notificado) console.error(`⚠️ No se pudo notificar al cliente de la operación #${operacion.id} (phone: ${operacion.phone})`);
 
         // Si este pedido venía de la calculadora, el cliente estaba en "modo
         // silencio" con el bot (ver openai.js). Ya se completó todo — se le
@@ -795,7 +795,7 @@ app.post("/admin/completar-operacion/:id", adminWriteLimiter, verificarToken, as
                     strategy: `vip_level_${nivelNuevo}`, content: mVip,
                     idempotencyKey: `vip-operation-${operacion.id}-${nivelNuevo}`, metadata: { level: nivelNuevo, operationId: operacion.id } });
             } else if (nivelNuevo < nivelAnterior) {
-                console.log(`ℹ️ Cliente ${enmascararTelefono(operacion.phone)} bajó de nivel VIP: ${nivelAnterior} → ${nivelNuevo}`);
+                console.log(`ℹ️ Cliente ${operacion.phone} bajó de nivel VIP: ${nivelAnterior} → ${nivelNuevo}`);
             }
         } catch (e) {
             console.error("⚠️ Error recalculando nivel VIP:", e.message);
@@ -1155,7 +1155,7 @@ async function recalcularNivelesVipYAvisar() {
                     strategy: `vip_level_${c.nivel_nuevo}`, content: mVip,
                     idempotencyKey: `vip-daily-${c.phone}-${c.nivel_nuevo}`, metadata: { level: c.nivel_nuevo } });
             } else {
-                console.log(`ℹ️ Cliente ${enmascararTelefono(c.phone)} bajó de nivel VIP: ${c.nivel_anterior} → ${c.nivel_nuevo}`);
+                console.log(`ℹ️ Cliente ${c.phone} bajó de nivel VIP: ${c.nivel_anterior} → ${c.nivel_nuevo}`);
             }
         }
     } catch (e) {

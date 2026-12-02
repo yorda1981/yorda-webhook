@@ -8,7 +8,6 @@ const { enviarMensaje, enviarImagen }                                           
 const crm                                                                          = require("../services/crm");
 const commercialFunnel                                                             = require("../services/commercial-funnel");
 const { esRecarga: esRecargaCliente, comprobanteStagingCaducado }                 = require("../services/reglas-bot");
-const { enmascararTelefono } = require("../utils/structured-logger");
 const {
     extraerIdentidadComprobante, calcularDestinatarioMatch, buscarOperacionPorIdentidad
 } = require("../services/comprobante-identidad");
@@ -81,7 +80,7 @@ async function etiquetarNuevoPedido(phone) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ phone: [phone], actions: [{ labelId: "2", type: "add" }] })
         });
-        console.log(`🏷️ Etiqueta agregada: ${enmascararTelefono(phone)}`);
+        console.log(`🏷️ Etiqueta agregada: ${phone}`);
     } catch (e) {
         console.error("❌ Wascript:", e.message);
     }
@@ -375,7 +374,7 @@ async function intentarCompletarOperacion(phone, pushName, cliente, esEs) {
         // uno. El comprobante queda guardado (staging preservado, no se
         // llamó limpiarSesion) y el cliente puede reenviarlo cuando quiera;
         // además se avisa al admin para seguimiento manual inmediato.
-        console.error(`❌ intentarCompletarOperacion: agregarOperacion() devolvió null para ${enmascararTelefono(phone)} (monto=${cliente.ultimo_monto}) -- comprobante preservado en staging, NO se avisa como registrada.`);
+        console.error(`❌ intentarCompletarOperacion: agregarOperacion() devolvió null para ${phone} (monto=${cliente.ultimo_monto}) -- comprobante preservado en staging, NO se avisa como registrada.`);
         await enviarSeguro(phone, esEs
             ? "Tuvimos un problema técnico registrando tu comprobante 😕 Quedó guardado -- Yordanys lo va a revisar manualmente. Si quieres, puedes reenviarlo en un momento."
             : "Tivemos um problema técnico ao registrar seu comprovante 😕 Ficou salvo -- o Yordanys vai revisar manualmente. Se quiser, pode reenviar em instantes."
