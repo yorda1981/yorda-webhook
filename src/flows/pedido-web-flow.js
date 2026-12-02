@@ -22,7 +22,7 @@ const { leerTasas } = require("./cotizacion-flow");
 const { calcularTransferenciaManual } = require("../services/calculator");
 const { mensajeReciboTransferencia } = require("../services/operation-messages");
 const { normalizarTelefono } = require("../services/blocked-numbers");
-const { log } = require("../utils/structured-logger");
+const { log, enmascararTelefono } = require("../utils/structured-logger");
 
 // Consulta el nivel VIP (0-3) de este teléfono (para el descuento de entrega escalado).
 async function nivelVipDe(phone) {
@@ -142,7 +142,7 @@ async function notificarNuevaEntrega(entrega) {
         try {
             await enviarSeguro(numero, msg);
         } catch (e) {
-            console.error(`❌ Error notificando entrega ${entrega.codigo} a ${numero}:`, e.message);
+            console.error(`❌ Error notificando entrega ${entrega.codigo} a ${enmascararTelefono(numero)}:`, e.message);
         }
     }
 }

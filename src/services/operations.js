@@ -1,5 +1,5 @@
 const pool = require("../../db");
-const { log } = require("../utils/structured-logger");
+const { log, enmascararTelefono } = require("../utils/structured-logger");
 const operatorBalances = require("./operator-balances");
 
 // =====================
@@ -294,7 +294,7 @@ async function cancelarOperacion(id, motivo) {
     } catch (e) {
         console.error(`⚠️ Error notificando cancelación de la operación #${operacion.id}:`, e.message);
     }
-    if (!notificado) console.error(`⚠️ No se pudo notificar al cliente la cancelación de la operación #${operacion.id} (phone: ${operacion.phone})`);
+    if (!notificado) console.error(`⚠️ No se pudo notificar al cliente la cancelación de la operación #${operacion.id} (phone: ${enmascararTelefono(operacion.phone)})`);
 
     return { operacion, notificado };
 }

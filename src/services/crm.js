@@ -23,6 +23,7 @@ const commercialQueue = require("./commercial-outbound-queue");
 const { filtrarNoBloqueados } = require("./blocked-numbers");
 const { enPausaHumana } = require("./webhook-guard");
 const { obtenerUltimaOperacion } = require("./operations");
+const { enmascararTelefono } = require("../utils/structured-logger");
 
 const ESTADOS_OP_ACTIVA = new Set(["pendiente", "confirmada"]);
 
@@ -379,10 +380,10 @@ async function onda30min(dependencies = {}) {
             const texto = msg("recuperar_30m", lang, nombre, c.ultimo_monto);
             if (await enviarComercial(c, "cotizacion_pago", "ayuda_pago_cotizacion", texto, dependencies)) {
                 await marcarRecordatorio(c.phone, "recuperar_30m");
-                console.log(`🔔 [CRM 30m] enviado → ${c.phone}`);
+                console.log(`🔔 [CRM 30m] enviado → ${enmascararTelefono(c.phone)}`);
             }
         } catch (e) {
-            console.error(`❌ CRM 30m ${c.phone}:`, e.message);
+            console.error(`❌ CRM 30m ${enmascararTelefono(c.phone)}:`, e.message);
         }
     }
 }
@@ -411,9 +412,9 @@ async function onda24h(dependencies = {}) {
             await marcarRecordatorio(c.phone, "recuperar_24h");
             // Si ya mandamos 24h y no responde → abandono
             await actualizarEstadoCRM(c.phone, "abandono");
-            console.log(`🔔 [CRM 24h] → ${c.phone}`);
+            console.log(`🔔 [CRM 24h] → ${enmascararTelefono(c.phone)}`);
         } catch (e) {
-            console.error(`❌ CRM 24h ${c.phone}:`, e.message);
+            console.error(`❌ CRM 24h ${enmascararTelefono(c.phone)}:`, e.message);
         }
     }
 }
