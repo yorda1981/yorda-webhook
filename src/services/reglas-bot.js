@@ -608,6 +608,64 @@ function esPreguntaExploratoria(txt) {
 }
 
 // ─────────────────────────────────────────────────────────
+// MENSAJES CORTOS: intención, no longitud
+//
+// Funciones puras sobre el texto ya normalizado (norm: minúsculas, sin
+// tildes, conserva "?"). Solo clasifican; el caller decide con el estado
+// real del cliente y de sus operaciones. Ninguna confirma pagos ni
+// entregas ni cambia estados.
+// ─────────────────────────────────────────────────────────
+
+// Acuse natural: el cliente da por leído lo anterior sin pedir nada
+// ("ok", "sí", "dale", 👍). Se repite si el debounce juntó varios.
+function textoCorto(txt) {
+    return String(txt || "").replace(/[¿¡]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+const ACUSE = "(si|sim|ok|okay|okey|oki|okk|dale|claro|vale|va|certo|beleza|blz|isso|ta|ta bom|ta bien|esta bien|bien|bueno|entendi|👍|👌|🙏|✅)";
+const ACUSE_CORTO = new RegExp(`^${ACUSE}([\\s!.,]+(${ACUSE.slice(1, -1)}|gracias|obrigad[oa]))*[\\s!.,]*$`, "u");
+function esAcuseCorto(txt) {
+    const t = textoCorto(txt).replace(/[\u{1F3FB}-\u{1F3FF}]/gu, "").trim();
+    return ACUSE_CORTO.test(t);
+}
+
+// "No" suelto (o "no, gracias") como respuesta a la pregunta del bot.
+function esNegativaCorta(txt) {
+    return /^(no|nao)([\s,]+(gracias|obrigad[oa]))?[\s!.]*$/.test(textoCorto(txt));
+}
+
+// Pregunta corta sobre el envío que el cliente tiene en curso ("¿cuánto?",
+// "¿cómo pago?", "¿y ahora?"). Solo se usa cuando ya hay un monto cotizado.
+function esPreguntaSobreEnvioEnCurso(txt) {
+    return /^((ok|okay|si|sim|dale|vale|bueno|ah|y|e)[\s,!.]+)*(cuanto|como|como hago|como pago|como es|que hago|que sigue|ahora que|y ahora|me ayudas|ayuda|ayudame|quanto|como faco|o que faco|e agora|agora|me ajuda|ajuda)\b/.test(textoCorto(txt));
+}
+
+// "¿Y ahora?" / "¿qué sigue?": el cliente pide el siguiente paso. Con una
+// operación real activa se responde con su estado (que ya dice qué sigue).
+function esPreguntaSiguientePaso(txt) {
+    return /^(y |e )?(ahora que|y ahora|ahora|que sigue|que hago|y que hago|que hago ahora|ahora que hago|e agora|agora|o que faco|e agora o que faco|o que faco agora)[\s?!.]*$/.test(textoCorto(txt));
+}
+
+// Llegada de la transferencia. Distingue:
+//  - "reclamo":   "no llegó", "não chegou", "todavía no me ha llegado"
+//  - "pregunta":  "¿ya llegó?", "chegou?", "¿cuándo llega?", "no sé si llegó"
+//  - "afirmacion":"ya llegó", "recibí" (sin signo de pregunta)
+// Menciones del PIX, comprobante, código o enlace no son la transferencia.
+const VERBO_LLEGADA = "(llego|llegaron|llegado|llega|llegan|chegou|chegaram|chega|chegam|recibi|recibio|recibido|recibieron|recibo|recebi|recebeu|recebido|recebemos|recebo|cayo|caiu|cae|cai)";
+const RE_VERBO_LLEGADA = new RegExp(`\\b${VERBO_LLEGADA}\\b`);
+const RE_RECLAMO_LLEGADA = new RegExp(`\\b(no|nao|nunca|nada)\\b[^?.!\\n]{0,20}?\\b${VERBO_LLEGADA}\\b`);
+function clasificarLlegada(txt) {
+    const t = textoCorto(txt);
+    if (!RE_VERBO_LLEGADA.test(t)) return null;
+    if (/\b(pix|chave|llave|clave|qr|codigo|link|enlace|mensaje|mensagem|foto|comprobante|comprovante|audio)\b/.test(t)) return null;
+    if (/\bno se si\b|\bnao sei se\b|\bsabes si\b|\bsera que\b|\bcuando\b|\bquando\b|\b(o|ou) no\b|\bou nao\b/.test(t) || t.includes("?")) {
+        return RE_RECLAMO_LLEGADA.test(t) && !/\bno se si\b|\bnao sei se\b/.test(t) ? "reclamo" : "pregunta";
+    }
+    if (RE_RECLAMO_LLEGADA.test(t)) return "reclamo";
+    return t.split(" ").length <= 8 ? "afirmacion" : null;
+}
+
+// ─────────────────────────────────────────────────────────
 // HUMANIZACIÓN DE SALUDOS
 //
 // Funciones puras usadas por manejarSaludo() en openai.js. NUNCA deciden
@@ -745,5 +803,10 @@ module.exports = {
     esPausaTemporal,
     esSenalConfusion,
     esCierreNatural,
-    esPreguntaExploratoria
+    esPreguntaExploratoria,
+    esAcuseCorto,
+    esNegativaCorta,
+    esPreguntaSobreEnvioEnCurso,
+    esPreguntaSiguientePaso,
+    clasificarLlegada
 };
