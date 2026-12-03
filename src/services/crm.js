@@ -378,10 +378,10 @@ async function onda30min(dependencies = {}) {
             const lang   = c.idioma === "pt" ? "pt" : "es";
             const nombre = c.nombre ? c.nombre.split(" ")[0] : null;
             const texto = msg("recuperar_30m", lang, nombre, c.ultimo_monto);
-            if (await enviarComercial(c, "cotizacion_pago", "ayuda_pago_cotizacion", texto, dependencies)) {
-                await marcarRecordatorio(c.phone, "recuperar_30m");
-                console.log(`🔔 [CRM 30m] enviado → ${enmascararTelefono(c.phone)}`);
-            }
+            // Encolar NO es enviar: el recordatorio se marca en el cliente solo
+            // cuando la cola confirma que Z-API aceptó el envío (SENT).
+            const encolado = await enviarComercial(c, "cotizacion_pago", "ayuda_pago_cotizacion", texto, dependencies);
+            if (encolado.code === "QUEUED") console.log(`📥 [CRM 30m] encolado, pendiente de envío → ${enmascararTelefono(c.phone)}`);
         } catch (e) {
             console.error(`❌ CRM 30m ${enmascararTelefono(c.phone)}:`, e.message);
         }
@@ -408,11 +408,10 @@ async function onda24h(dependencies = {}) {
             const lang   = c.idioma === "pt" ? "pt" : "es";
             const nombre = c.nombre ? c.nombre.split(" ")[0] : null;
             const texto = msg("recuperar_24h", lang, nombre);
-            if (!await enviarComercial(c, "cotizacion_pendiente", "actualizar_cotizacion", texto, dependencies)) continue;
-            await marcarRecordatorio(c.phone, "recuperar_24h");
-            // Si ya mandamos 24h y no responde → abandono
-            await actualizarEstadoCRM(c.phone, "abandono");
-            console.log(`🔔 [CRM 24h] → ${enmascararTelefono(c.phone)}`);
+            // Encolar no es enviar ni abandonar: el abandono comercial real lo
+            // decide la reconciliación del CRM (cotización vencida sin operación).
+            const encolado = await enviarComercial(c, "cotizacion_pendiente", "actualizar_cotizacion", texto, dependencies);
+            if (encolado.code === "QUEUED") console.log(`📥 [CRM 24h] encolado, pendiente de envío → ${enmascararTelefono(c.phone)}`);
         } catch (e) {
             console.error(`❌ CRM 24h ${enmascararTelefono(c.phone)}:`, e.message);
         }
@@ -435,28 +434,14 @@ async function enviarComercial(cliente, reason, estrategia, texto, dependencies 
             expiresAt: new Date(new Date(cliente.fecha_cotizacion || Date.now()).getTime() + (reason === "cotizacion_pago" ? 3 : 48) * 60 * 60 * 1000),
             metadata: { operationId: cliente.operation_id || null, quoteAt: cliente.fecha_cotizacion || null }
         }, { pool: dependencies.pool });
-        return queued.queued;
+        return { queued: queued.queued === true, code: queued.code || null };
     } catch (error) {
         console.error("❌ CRM: no se pudo agregar contacto a la cola comercial:", error.message);
-        return false;
+        return { queued: false, code: "ENQUEUE_ERROR" };
     }
 }
 
 // ── Helpers ─────────────────────────────
-
-async function marcarRecordatorio(phone, tipo) {
-    try {
-        await pool.query(`
-            UPDATE customers SET
-                ultimo_recordatorio      = NOW(),
-                tipo_ultimo_recordatorio = $2,
-                updated_at               = NOW()
-            WHERE phone = $1
-        `, [phone, tipo]);
-    } catch (e) {
-        console.warn("⚠️ CRM: marcarRecordatorio:", e.message);
-    }
-}
 
 // ─────────────────────────────────────────
 // ESTADÍSTICAS CRM (para dashboard)

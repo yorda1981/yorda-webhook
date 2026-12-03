@@ -6,11 +6,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const queue = require("../src/services/commercial-outbound-queue");
 
-function workerDb({ paused = false, sentToday = 0, lastSent = null, state = "PENDING", size = 50, source = "QUOTE_FOLLOWUP", optedOut = false, consent = null, active = false, blocked = false, windowOpen = true } = {}) {
+function workerDb({ paused = false, sentToday = 0, lastSent = null, state = "PENDING", size = 50, source = "QUOTE_FOLLOWUP", optedOut = false, consent = null, active = false, blocked = false, windowOpen = true, reason = "quote", replied = false, operationAfterQuote = false, estadoCrm = "cotizado", expired = false } = {}) {
     const now = new Date();
     const settings = { paused, daily_limit: 10, opening_time: "00:00", closing_time: "23:59", time_zone: "America/Sao_Paulo", consecutive_failures: 0 };
-    const rows = Array.from({ length: size }, (_, i) => ({ id: i + 1, phone: `551199999${String(i).padStart(4, "0")}`, source, reason: "quote", strategy: "followup", content: "¿Quieres que revisemos tu cotización?", state, scheduled_at: new Date(now - 60000), expires_at: new Date(now.getTime() + 86400000), metadata: { quoteAt: now.toISOString(), approved: true }, recovery_attempt_id: null }));
-    const db = { rows, sentToday,
+    const rows = Array.from({ length: size }, (_, i) => ({ id: i + 1, phone: `551199999${String(i).padStart(4, "0")}`, source, reason, strategy: "followup", content: "¿Quieres que revisemos tu cotización?", state, scheduled_at: new Date(now - 60000), created_at: new Date(now - 120000), expires_at: new Date(now.getTime() + (expired ? -60000 : 86400000)), metadata: { quoteAt: now.toISOString(), approved: true }, recovery_attempt_id: null }));
+    const db = { rows, sentToday, recordatorios: [],
         async connect() {
             return { async query(sql, params = []) {
                 const q = String(sql).replace(/\s+/g, " ").trim();
@@ -22,12 +22,13 @@ function workerDb({ paused = false, sentToday = 0, lastSent = null, state = "PEN
                     const pending = rows.find(item => item.state === "PENDING");
                     return { rows: pending ? [pending] : [] };
                 }
-                if (/SELECT c\.marketing_opt_out/.test(q)) return { rows: [{ marketing_opt_out: optedOut, marketing_consent_at: consent, pausa_hasta: null, estado_crm: "cotizado", fecha_cotizacion: new Date(rows[0].metadata.quoteAt), active_operation: active, whatsapp_window_open: windowOpen, blocked }] };
+                if (/SELECT c\.marketing_opt_out/.test(q)) return { rows: [{ marketing_opt_out: optedOut, marketing_consent_at: consent, pausa_hasta: null, estado_crm: estadoCrm, fecha_cotizacion: new Date(rows[0].metadata.quoteAt), active_operation: active, whatsapp_window_open: windowOpen, blocked, replied_after_queue: replied, operation_after_quote: operationAfterQuote }] };
                 if (/WITH cfg AS/.test(q)) return { rows: [{ now_at: now, local_now: now, today_open: new Date(now.getTime() - 3600000), today_close: new Date(now.getTime() + 3600000), tomorrow_open: new Date(now.getTime() + 86400000), attempts_today: sentToday, last_attempt: lastSent }] };
                 if (/UPDATE commercial_outbound_queue SET state='SENDING'/.test(q)) { const item = rows.find(x => x.id === params[0]); item.state = "SENDING"; return { rows: [] }; }
                 if (/UPDATE commercial_outbound_queue SET state='CANCELLED'/.test(q)) { const item = rows.find(x => x.id === params[0]); item.state = "CANCELLED"; return { rows: [] }; }
                 if (/UPDATE commercial_outbound_queue SET contact_event_id/.test(q)) return { rows: [] };
                 if (/UPDATE commercial_outbound_queue SET state=\$2/.test(q)) { const item = rows.find(x => x.id === params[0]); item.state = params[1]; item.error = params[2]; return { rows: [] }; }
+                if (/UPDATE customers SET ultimo_recordatorio=NOW\(\),tipo_ultimo_recordatorio=\$2/.test(q)) { db.recordatorios.push({ phone: params[0], tipo: params[1] }); return { rows: [] }; }
                 if (/UPDATE commercial_outbound_settings SET consecutive_failures/.test(q)) { settings.paused = params[0] ? settings.paused : settings.consecutive_failures + 1 >= 3; settings.consecutive_failures = params[0] ? 0 : settings.consecutive_failures + 1; return { rows: [] }; }
                 throw new Error(`SQL no simulado en worker: ${q.slice(0, 100)}`);
             }, release() {} };
@@ -141,4 +142,61 @@ test("el control de operaciones expone cola y acciones autenticadas de pausa/rea
     const ui = fs.readFileSync(path.join(__dirname, "..", "public/content-operations.html"), "utf8");
     assert.match(router, /verificarToken/); assert.match(router, /commercial-outbound\/settings/); assert.match(router, /commercial-outbound\/:action/);
     assert.match(ui, /commercialPendingCount/); assert.match(ui, /Pausar cola/); assert.match(ui, /Reanudar cola/);
+});
+
+// ── Encolar no es enviar: el recordatorio se marca solo tras SENT ──
+
+const memoriaOk = { claim: async () => ({ allowed: true, id: 3 }), settle: async () => "SENT" };
+
+for (const [reason, tipo] of [["cotizacion_pago", "recuperar_30m"], ["cotizacion_pendiente", "recuperar_24h"]]) {
+    test(`recordatorio ${tipo}: se marca en el cliente solo cuando Z-API acepta el envío (SENT)`, async () => {
+        const db = workerDb({ size: 1, reason });
+        const result = await queue.processNext({ pool: db, sendFn: async () => true, contactMemory: memoriaOk });
+        assert.equal(result.code, "SENT");
+        assert.deepEqual(db.recordatorios, [{ phone: db.rows[0].phone, tipo }]);
+    });
+}
+
+test("envío no confirmado o con error: queda UNKNOWN y el cliente NO se marca como recordado", async () => {
+    for (const sendFn of [async () => false, async () => { throw new Error("timeout"); }]) {
+        const db = workerDb({ size: 1, reason: "cotizacion_pago" });
+        const result = await queue.processNext({ pool: db, sendFn, contactMemory: memoriaOk });
+        assert.equal(result.code, "UNKNOWN");
+        assert.deepEqual(db.recordatorios, []);
+    }
+});
+
+test("contactos que no son recordatorio de cotización nunca marcan recordatorio", async () => {
+    const db = workerDb({ size: 1, source: "CAMPAIGN", consent: new Date(), reason: "cotizacion_pago" });
+    await queue.processNext({ pool: db, sendFn: async () => true, contactMemory: memoriaOk });
+    assert.deepEqual(db.recordatorios, []);
+});
+
+for (const [name, options, motivo] of [
+    ["el cliente volvió a escribir después de encolarse", { replied: true }, "CLIENT_REPLIED"],
+    ["ya existe una operación posterior a la cotización", { operationAfterQuote: true }, "OPERATION_AFTER_QUOTE"],
+    ["la cotización ya se completó", { estadoCrm: "completado" }, "QUOTE_ALREADY_COMPLETED"],
+    ["el contacto venció", { expired: true }, "EXPIRED"],
+    ["hay pausa humana / operación activa", { active: true }, "ACTIVE_OPERATION"]
+]) {
+    test(`revalidación justo antes de enviar: cancela (${motivo}) si ${name}, sin llamar a Z-API ni marcar`, async () => {
+        const db = workerDb({ size: 1, reason: "cotizacion_pago", ...options }); let sends = 0;
+        const result = await queue.processNext({ pool: db, sendFn: async () => { sends++; return true; }, contactMemory: memoriaOk });
+        assert.equal(result.code, "CANCELLED");
+        assert.equal(result.reason, motivo);
+        assert.equal(sends, 0);
+        assert.deepEqual(db.recordatorios, []);
+    });
+}
+
+test("un SENT no se vuelve a enviar en ticks posteriores ni tras un reinicio (SENDING huérfano -> UNKNOWN)", async () => {
+    const db = workerDb({ size: 1, reason: "cotizacion_pago" }); let sends = 0;
+    const deps = { pool: db, sendFn: async () => { sends++; return true; }, contactMemory: memoriaOk };
+    await queue.processNext(deps);
+    assert.equal((await queue.processNext(deps)).code, "EMPTY");
+    assert.equal(sends, 1);
+    assert.equal(db.recordatorios.length, 1);
+    const fuente = fs.readFileSync(path.join(__dirname, "..", "src", "services", "commercial-outbound-queue.js"), "utf8");
+    assert.match(fuente, /WHERE state='SENDING' AND claimed_at < NOW\(\) - INTERVAL '3 minutes'/);
+    assert.match(fuente, /FOR UPDATE SKIP LOCKED/);
 });

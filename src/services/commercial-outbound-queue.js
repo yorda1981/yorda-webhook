@@ -9,6 +9,10 @@ const TIME_ZONE = "America/Sao_Paulo";
 const MAX_DAILY_LIMIT = 10;
 const WORKER_LOCK = "yorda-commercial-outbound-worker";
 const SUPPRESSION_SOURCES = new Set(["RECUPERACION", "CAMPAIGN", "REFERRAL", "DIRECTOR", "VIP"]);
+// Recordatorio de cotización que se marca en customers SOLO cuando Z-API
+// aceptó el envío (SENT). Aceptado por el proveedor no significa entregado
+// al destinatario: la confirmación de entrega no está configurada.
+const TIPO_RECORDATORIO_POR_MOTIVO = { cotizacion_pago: "recuperar_30m", cotizacion_pendiente: "recuperar_24h" };
 
 function clean(value, max = 500) { return String(value || "").trim().slice(0, max); }
 
@@ -127,8 +131,10 @@ async function validateQueuedContact(client, row, now = new Date()) {
     const check = await client.query(`SELECT c.marketing_opt_out,c.marketing_consent_at,c.pausa_hasta,c.estado_crm,c.fecha_cotizacion,
         EXISTS(SELECT 1 FROM operations o WHERE o.phone=c.phone AND o.status IN ('pendiente','confirmada')) AS active_operation,
         EXISTS(SELECT 1 FROM bot_inbound_messages bi WHERE bi.phone=c.phone AND bi.recibido_at > NOW() - INTERVAL '24 hours') AS whatsapp_window_open,
-        EXISTS(SELECT 1 FROM blocked_numbers b WHERE b.phone=c.phone) AS blocked
-        FROM customers c WHERE c.phone=$1`, [row.phone]);
+        EXISTS(SELECT 1 FROM blocked_numbers b WHERE b.phone=c.phone) AS blocked,
+        EXISTS(SELECT 1 FROM bot_inbound_messages bi WHERE bi.phone=c.phone AND $2::timestamptz IS NOT NULL AND bi.recibido_at > $2::timestamptz) AS replied_after_queue,
+        EXISTS(SELECT 1 FROM operations o WHERE o.phone=c.phone AND c.fecha_cotizacion IS NOT NULL AND o.created_at >= c.fecha_cotizacion) AS operation_after_quote
+        FROM customers c WHERE c.phone=$1`, [row.phone, row.created_at || null]);
     const customer = check.rows[0];
     if (!customer) return "CUSTOMER_NOT_FOUND";
     if (customer.blocked) return "BLOCKED_NUMBER";
@@ -136,6 +142,9 @@ async function validateQueuedContact(client, row, now = new Date()) {
     if (SUPPRESSION_SOURCES.has(row.source) && !customer.marketing_consent_at) return "NO_VERIFIABLE_MARKETING_CONSENT";
     if (customer.pausa_hasta && new Date(customer.pausa_hasta) > now) return "HUMAN_PAUSE";
     if (customer.active_operation) return "ACTIVE_OPERATION";
+    // El cliente volvió a escribir después de encolarse el contacto: la
+    // conversación nueva manda (además de cancelPendingForPhone en el webhook).
+    if (customer.replied_after_queue) return "CLIENT_REPLIED";
     // El transporte solo envía texto libre y no tiene un adaptador de plantillas
     // aprobadas. Por tanto, ningún mensaje proactivo de esta cola puede salir
     // fuera de la ventana abierta por un mensaje reciente del cliente.
@@ -144,6 +153,7 @@ async function validateQueuedContact(client, row, now = new Date()) {
     if (row.source === "QUOTE_FOLLOWUP") {
         if (!row.metadata?.quoteAt || !customer.fecha_cotizacion || new Date(row.metadata.quoteAt).getTime() !== new Date(customer.fecha_cotizacion).getTime()) return "QUOTE_CHANGED";
         if (customer.estado_crm === "completado") return "QUOTE_ALREADY_COMPLETED";
+        if (customer.operation_after_quote) return "OPERATION_AFTER_QUOTE";
     }
     if (["CAMPAIGN", "REFERRAL", "DIRECTOR"].includes(row.source) && row.metadata?.approved !== true) return "APPROVAL_REQUIRED";
     if (row.metadata?.campaignId) {
@@ -223,6 +233,11 @@ async function processNextLocked(dependencies, db) {
         const newState = sent ? "SENT" : "UNKNOWN";
         await client.query(`UPDATE commercial_outbound_queue SET state=$2,sent_at=CASE WHEN $2='SENT' THEN NOW() ELSE sent_at END,
             updated_at=NOW(),error=$3 WHERE id=$1 AND state='SENDING'`, [row.id, newState, thrown?.message || (!sent ? "Z-API no confirmó el resultado; no se reintentará." : null)]);
+        const tipoRecordatorio = row.source === "QUOTE_FOLLOWUP" ? TIPO_RECORDATORIO_POR_MOTIVO[row.reason] : null;
+        if (sent && tipoRecordatorio) {
+            await client.query(`UPDATE customers SET ultimo_recordatorio=NOW(),tipo_ultimo_recordatorio=$2,updated_at=NOW() WHERE phone=$1`,
+                [row.phone, tipoRecordatorio]).catch(error => console.error("⚠️ Cola comercial: envío aceptado pero no se pudo marcar el recordatorio:", error.message));
+        }
         if (row.recovery_attempt_id) await client.query(`UPDATE recuperacion_envios SET estado=$2,
             enviado_at=CASE WHEN $2='ENVIADO' THEN NOW() ELSE enviado_at END,error=$3,actualizado_at=NOW() WHERE id=$1 AND estado='ENVIANDO'`,
         [row.recovery_attempt_id, sent ? "ENVIADO" : "INCIERTO", thrown?.message || (!sent ? "Z-API no confirmó el resultado; requiere verificación." : null)]);

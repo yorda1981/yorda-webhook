@@ -76,7 +76,7 @@ test("onda30min: SIN pausa (pausa_hasta null) -> comportamiento normal (se agend
     assert.ok(mensajesEnviados.includes("5511900000002"));
 });
 
-test("onda30min: agenda contacto pero no llama Z-API en la ronda CRM", async (t) => {
+test("onda30min: encola el contacto sin llamar a Z-API y SIN marcar al cliente como recordado", async (t) => {
     const bloqueadosSet = new Set();
     let marcadorExito = false;
     t.mock.method(pool, "query", async (sql, params = []) => {
@@ -90,7 +90,7 @@ test("onda30min: agenda contacto pero no llama Z-API en la ronda CRM", async (t)
     let providerCalls = 0;
     await crm.ejecutarRecordatorios({ commercialQueue: { enqueue: async item => { mensajesEnviados.push(item.phone); return { queued: true }; } }, sendFn: async () => { providerCalls++; return false; } });
     assert.equal(providerCalls, 0);
-    assert.equal(marcadorExito, true);
+    assert.equal(marcadorExito, false, "encolar no es enviar: el recordatorio lo marca la cola tras SENT");
 });
 
 test("onda30min: nunca envía el recordatorio a un número bloqueado", async (t) => {
@@ -167,4 +167,36 @@ test("onda7d: pausa humana ACTIVA -> no envía el recordatorio", async (t) => {
     mockOnda7d(t, { pausas: { "5511900000006": enUnaHora } });
     await crm.ejecutarRecordatorios({ contactMemory });
     assert.deepEqual(mensajesEnviados, []);
+});
+
+// ── Encolar no es enviar ni abandonar ──
+
+function mockOnda24hEscrituras(t) {
+    const escrituras = [];
+    t.mock.method(pool, "query", async (sql, params = []) => {
+        if (/estado_crm IN \('cotizado', 'esperando_pix'\)\s+AND fecha_cotizacion < NOW\(\) - INTERVAL '24 hours'/.test(sql))
+            return { rows: [{ phone: "5511900000044", nombre: "Normal", idioma: "es", fecha_cotizacion: "2026-12-01T10:00:00.000Z", ultimo_monto: 200 }] };
+        if (/^\s*UPDATE customers/i.test(sql)) escrituras.push({ sql: sql.replace(/\s+/g, " ").trim(), params });
+        return { rows: [] };
+    });
+    return escrituras;
+}
+
+test("onda24h: encolar NO marca recordatorio ni pasa al cliente a abandono", async (t) => {
+    const escrituras = mockOnda24hEscrituras(t);
+    const encolados = [];
+    await crm.ejecutarRecordatorios({ commercialQueue: { enqueue: async item => { encolados.push(item); return { queued: true, code: "QUEUED" }; } } });
+    assert.equal(encolados.length, 1);
+    assert.equal(escrituras.filter(e => /ultimo_recordatorio/.test(e.sql)).length, 0, "no marca recordatorio al encolar");
+    assert.equal(escrituras.filter(e => e.params.includes("abandono")).length, 0, "no pasa a abandono por encolar");
+});
+
+test("rondas repetidas reutilizan la misma clave de idempotencia (la cola no duplica)", async (t) => {
+    mockOnda24hEscrituras(t);
+    const claves = [];
+    const commercialQueue = { enqueue: async item => { claves.push(item.idempotencyKey); return claves.length === 1 ? { queued: true, code: "QUEUED" } : { queued: false, code: "ALREADY_REGISTERED", state: "CANCELLED" }; } };
+    await crm.ejecutarRecordatorios({ commercialQueue });
+    await crm.ejecutarRecordatorios({ commercialQueue });
+    assert.equal(claves.length, 2);
+    assert.equal(claves[0], claves[1]);
 });
