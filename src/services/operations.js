@@ -164,18 +164,6 @@ async function obtenerUltimaOperacion(phone) {
     }
 }
 
-// Últimas operaciones del cliente (la más reciente primero). A diferencia
-// de obtenerUltimaOperacion, un fallo de la base se propaga: quien
-// responde sobre el estado de una transferencia debe distinguir "no hay
-// operación" de "no se pudo consultar".
-async function obtenerOperacionesRecientes(phone, limite = 5) {
-    const result = await pool.query(
-        "SELECT * FROM operations WHERE phone = $1 ORDER BY id DESC LIMIT $2",
-        [phone, limite]
-    );
-    return result.rows;
-}
-
 // =====================
 // OPERACIÓN PENDIENTE DE UN CLIENTE
 // =====================
@@ -325,7 +313,6 @@ module.exports = {
     cancelarOperacion,
     obtenerTodas,
     obtenerUltimaOperacion,
-    obtenerOperacionesRecientes,
     obtenerPendienteCliente,
     existeOperacionPendiente,
     buscarPorRefWeb,

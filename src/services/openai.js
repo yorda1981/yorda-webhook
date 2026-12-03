@@ -4,7 +4,7 @@ require("dotenv").config();
 
 const { guardarCliente, obtenerCliente, marcarSaludoPendiente, limpiarSaludoPendiente, limpiarContextoCorto, limpiarContextoPagoExpirado, limpiarMenuConversacionalObsoleto, limpiarTarjetaFrecuente, archivarComprobantePendiente } = require("./customer-memory");
 const commercialContactMemory = require("./commercial-contact-memory");
-const { obtenerUltimaOperacion, obtenerPendienteCliente, obtenerOperacionesRecientes } = require("./operations");
+const { obtenerUltimaOperacion, obtenerPendienteCliente }                   = require("./operations");
 const { activarPausaHumana }                       = require("./webhook-guard");
 const crm                                          = require("./crm");
 const {
@@ -14,7 +14,6 @@ const {
     separarSaludo, esPedidoDePix, tieneOperacionEnCurso, contextoPagoConversacionalVencido, comprobanteStagingVigente, preguntaElMonto, esConsultaEstadoOperacion, esSeguimientoEntrega,
     contextoUtilizable, interpretarSeleccionOpcion, interpretarTarjetaPorPalabra, monedaPendienteDeContexto,
     esRechazoTarjeta, esPausaTemporal, esSenalConfusion, esCierreNatural, esPreguntaExploratoria,
-    esAcuseCorto, esNegativaCorta, esPreguntaSobreEnvioEnCurso, esPreguntaSiguientePaso, clasificarLlegada,
     interpretarAccionRecarga,
     franjaPorHora, franjaSaludoExplicita, primerNombreConfiable
 } = require("./reglas-bot");
@@ -169,23 +168,13 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
             await enviarSeguro(phone, msg); return msg;
         }
 
-        // ── Llegada de la transferencia ── ("¿ya llegó?", "no llegó", "ya
-        // llegó"). Se responde con el estado REAL de la operación, nunca se
-        // confirma un pago ni una entrega por el mensaje. Pregunta y
-        // afirmación no significan lo mismo (ver clasificarLlegada).
-        const llegada = clasificarLlegada(txt);
-        if (llegada === "pregunta" || llegada === "reclamo")
-            return await atenderConsultaLlegada(phone, pushName, cliente, llegada, lang);
-        if (llegada === "afirmacion")
-            return await atenderAvisoLlegada(phone, lang, reportar);
-
         // Una operación real pendiente/confirmada tiene prioridad sobre el
         // estado conversacional. No pedir otro PIX ni iniciar una nueva
         // cotización mientras el operador verifica/procesa esa transferencia.
         const senalSeguimiento = esConsultaEstadoOperacion(txt) || esSeguimientoEntrega(txt) ||
             /\b(paguei|pague|comprovante|comprobante|ya envie|ya mande|ya pague|hice el pago|estoy esperando|sigo esperando)\b/.test(txt);
         const puedeInterferirOperacion = !!cliente?.estado || montoValido || esPedidoDePix(txt) ||
-            esIntencionSinMonto(txt) || senalSeguimiento || esPreguntaSiguientePaso(txt) ||
+            esIntencionSinMonto(txt) || senalSeguimiento ||
             /\b(quiero|necesito|quero|preciso)\b.{0,35}\b(enviar|mandar|transferir|remesa|remessa)\b/.test(txt);
         if (puedeInterferirOperacion) {
             const activa = await obtenerOperacionActiva(phone);
@@ -229,30 +218,9 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
             // reconocen (tasas, intención de envío, vocabulario de remesas) nunca
             // se descarta aquí por no estar en la lista de gatillos.
             esMensajeDeNegocio(txt) ||
-            // Seguimiento de una operación propia ("cómo va mi envío") o
-            // aviso de pago ("ya pagué") aunque la cotización haya vencido:
-            // se pide el comprobante, nunca se da el pago por confirmado.
-            esConsultaEstadoOperacion(txt) || esSeguimientoEntrega(txt) || senalSeguimiento;
+            // Seguimiento de una operación propia ("cómo va mi envío").
+            esConsultaEstadoOperacion(txt) || esSeguimientoEntrega(txt);
         if (!debeResponder) { reportar("porton"); return ""; }
-
-        // ── Cambio de monto preguntado mientras se espera el PIX ──
-        // Solo con la respuesta explícita del cliente se reemplaza la
-        // cotización (mismo camino que un envío nuevo sobre uno abandonado);
-        // nunca si ya existe una operación real pendiente.
-        if (contextoUtilizable(cliente) && cliente?.ultima_pregunta === "confirmar_cambio_monto") {
-            const nuevoMonto = Number(cliente?.ultimas_opciones?.monto);
-            if (esConfirma && nuevoMonto > 0 && !montoValido && esBareMontoValido(txt) === null) {
-                await limpiarContextoCorto(phone);
-                if (await obtenerPendienteCliente(phone)) return await continuarOperacionEnCurso(phone, cliente, esEs);
-                await archivarComprobantePendiente(phone, "cambio_monto_confirmado");
-                await limpiarSesion(phone);
-                return await cotizarBRL(phone, pushName, nuevoMonto, lang) || "";
-            }
-            if (esNegativaCorta(txt)) {
-                await limpiarContextoCorto(phone);
-                return await continuarOperacionEnCurso(phone, cliente, esEs);
-            }
-        }
 
         // ── Abandono explícito de la operación en curso ──
         // "olvida eso"/"cancela eso"/"no era eso"/"otra operación" -- el cliente
@@ -286,8 +254,7 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
         // comprobante"/"no tengo dinero ahora") -- a diferencia del abandono
         // explícito, NO se toca nada: ni el estado financiero ni el contexto
         // corto. Solo se reconoce brevemente para no sonar insistente.
-        const negativaAnteEnvio = esNegativaCorta(txt) && ["cotizacion_realizada", "aguardando_comprovante"].includes(cliente?.estado);
-        if ((esPausaTemporal(txt) && (cliente?.estado || cliente?.comprobante_pendiente)) || negativaAnteEnvio) {
+        if (esPausaTemporal(txt) && (cliente?.estado || cliente?.comprobante_pendiente)) {
             const m = pickL(
                 ["Sin problema 😊 Aquí quedo, avísame cuando estés listo.", "Tranquilo, tómate tu tiempo 😊 Te espero."],
                 ["Sem problema 😊 Fico por aqui, me avisa quando estiver pronto.", "Tranquilo, sem pressa 😊 Te espero."],
@@ -691,7 +658,13 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
             const ultima = await obtenerUltimaOperacion(phone);
             if (!ultima) {
                 if (esSeguimientoEntrega(txt)) {
-                    const m = pickL(SIN_TRANSFERENCIA_ES, SIN_TRANSFERENCIA_PT, lang);
+                    const m = pickL(
+                        ["No encuentro una transferencia registrada con este número. Si ya pagaste, no hagas otro PIX por ahora; dime cuándo lo hiciste o contacta a Yordanys para revisarlo.",
+                            "No veo una operación registrada aquí todavía. Si el pago ya salió, espera antes de repetirlo y comparte con Yordanys cuándo lo hiciste para que lo compruebe."],
+                        ["Não encontrei uma transferência registrada com este número. Se você já pagou, não faça outro PIX por enquanto; me diga quando pagou ou fale com Yordanys para conferirmos.",
+                            "Ainda não vejo uma operação registrada aqui. Se o pagamento já saiu, espere antes de repetir e informe ao Yordanys quando fez para ele conferir."],
+                        lang
+                    );
                     await enviarSeguro(phone, m);
                     return m;
                 }
@@ -791,36 +764,7 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
 
         // ── Asistente GPT fallback ──
         const palabras = txt.trim().split(/\s+/);
-        if (palabras.length < 4 || /^\d+$/.test(txt.trim())) {
-            // La longitud no decide: un acuse natural queda en silencio, pero
-            // una pregunta sobre el envío en curso o un mensaje de negocio se
-            // atienden con las respuestas deterministas de siempre (sin IA).
-            if (esAcuseCorto(txt)) { reportar("acuse_corto"); return ""; }
-            const mismoMonto = /^\d+$/.test(txt.trim()) && Number(txt.trim()) === Number(cliente?.ultimo_monto);
-            const otroMonto = esBareMontoValido(txt);
-            if (tieneOperacionEnCurso(cliente) && cliente?.estado === "aguardando_comprovante" && otroMonto !== null && !mismoMonto) {
-                const actual = fmt(await montoPagoEnReales(cliente));
-                const m = esEs
-                    ? `Tu envío actual es de R$${actual}. ¿Quieres cambiarlo a R$${fmt(otroMonto)}? Responde *sí* y te cotizo el nuevo monto; si no, seguimos con el de R$${actual} 😊`
-                    : `Seu envio atual é de R$${actual}. Quer mudar para R$${fmt(otroMonto)}? Responda *sim* e eu cotizo o novo valor; se não, seguimos com o de R$${actual} 😊`;
-                await guardarCliente({ phone, ultimaPregunta: "confirmar_cambio_monto", ultimasOpciones: { monto: otroMonto } });
-                await enviarSeguro(phone, m);
-                reportar("respondido_rescate_corto");
-                return m;
-            }
-            if (tieneOperacionEnCurso(cliente) && (esPreguntaSobreEnvioEnCurso(txt) || mismoMonto)) {
-                const m = await continuarOperacionEnCurso(phone, cliente, esEs);
-                reportar("respondido_rescate_corto");
-                return m;
-            }
-            if (esMensajeDeNegocio(txt)) {
-                const m = esEs ? RESCATE_NEGOCIO_ES : RESCATE_NEGOCIO_PT;
-                await enviarSeguro(phone, m);
-                reportar("respondido_rescate_corto");
-                return m;
-            }
-            reportar("fallback_corto"); return "";
-        }
+        if (palabras.length < 4 || /^\d+$/.test(txt.trim())) { reportar("fallback_corto"); return ""; }
         let motivoSilencio = "ia_vacio";
         try {
             // FIX SESIÓN VIEJA: si la última interacción fue hace más de 2 horas, no
@@ -854,7 +798,9 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
             return m;
         }
         if (esMensajeDeNegocio(txt)) {
-            const m = esEs ? RESCATE_NEGOCIO_ES : RESCATE_NEGOCIO_PT;
+            const m = esEs
+                ? "Claro, te ayudo con eso 😊 ¿Quieres saber la tasa de hoy o ya tienes el monto que deseas enviar?"
+                : "Claro, te ajudo com isso 😊 Quer saber a taxa de hoje ou já tem o valor que deseja enviar?";
             await enviarSeguro(phone, m);
             reportar(`respondido_rescate_${motivoSilencio}`);
             return m;
@@ -1099,110 +1045,6 @@ async function manejarSaludo(phone, pushName, cliente, yaSaludado, lang, esEs, t
     await enviarSeguro(phone, m); return m;
 }
 
-// ── Mensajes cortos: llegada de la transferencia ──
-
-const RESCATE_NEGOCIO_ES = "Claro, te ayudo con eso 😊 ¿Quieres saber la tasa de hoy o ya tienes el monto que deseas enviar?";
-const RESCATE_NEGOCIO_PT = "Claro, te ajudo com isso 😊 Quer saber a taxa de hoje ou já tem o valor que deseja enviar?";
-const SIN_TRANSFERENCIA_ES = [
-    "No encuentro una transferencia registrada con este número. Si ya pagaste, no hagas otro PIX por ahora; dime cuándo lo hiciste o contacta a Yordanys para revisarlo.",
-    "No veo una operación registrada aquí todavía. Si el pago ya salió, espera antes de repetirlo y comparte con Yordanys cuándo lo hiciste para que lo compruebe."
-];
-const SIN_TRANSFERENCIA_PT = [
-    "Não encontrei uma transferência registrada com este número. Se você já pagou, não faça outro PIX por enquanto; me diga quando pagou ou fale com Yordanys para conferirmos.",
-    "Ainda não vejo uma operação registrada aqui. Se o pagamento já saiu, espere antes de repetir e informe ao Yordanys quando fez para ele conferir."
-];
-const ESTADOS_ACTIVOS = ["pendiente", "confirmada"];
-
-// La operación de referencia: la activa más reciente; si no hay, la última.
-function operacionDeReferencia(operaciones) {
-    return operaciones.find(o => ESTADOS_ACTIVOS.includes(String(o.status).toLowerCase())) || operaciones[0] || null;
-}
-
-// "¿ya llegó?" / "no llegó": estado real de la transferencia. Si figura
-// completada y el cliente dice que no la recibió, se pide revisión humana;
-// el bot no cambia ningún estado.
-async function atenderConsultaLlegada(phone, pushName, cliente, tipo, lang) {
-    let operaciones;
-    try {
-        operaciones = await obtenerOperacionesRecientes(phone, 5);
-    } catch (e) {
-        console.error("❌ Consulta de llegada: no se pudo leer el estado de la operación:", e.message);
-        const m = pickL(
-            ["Déjame revisarlo 🙏 Ahora mismo no puedo consultar el estado de tu operación. Por favor no hagas otro pago mientras lo confirmamos; Yordanys te escribe por aquí."],
-            ["Deixa eu verificar 🙏 Agora não consigo consultar o estado da sua operação. Por favor não faça outro pagamento enquanto confirmamos; o Yordanys te escreve por aqui."],
-            lang
-        );
-        await enviarSeguro(phone, m);
-        if (tipo === "reclamo") await avisarOperadorIncidencia(phone, pushName || cliente?.nombre, "no_llegada_sin_estado", null);
-        return m;
-    }
-
-    const operacion = operacionDeReferencia(operaciones);
-    if (!operacion) {
-        const m = pickL(SIN_TRANSFERENCIA_ES, SIN_TRANSFERENCIA_PT, lang);
-        await enviarSeguro(phone, m);
-        return m;
-    }
-
-    const statusRef = String(operacion.status).toLowerCase();
-    if (tipo === "reclamo" && ["completada", "cerrada_administrativa"].includes(statusRef)) {
-        const aviso = await avisarOperadorIncidencia(phone, pushName || cliente?.nombre, "no_llegada", operacion);
-        const monto = Number(operacion.monto) > 0 ? ` de R$${fmt(operacion.monto)}` : "";
-        const m = aviso === "ya_avisado"
-            ? pickL([`Ya le pasé tu caso a Yordanys 🙏 Te escribe por aquí en cuanto lo revise.`],
-                [`Já passei seu caso para o Yordanys 🙏 Ele te escreve por aqui assim que conferir.`], lang)
-            : statusRef === "completada"
-                ? pickL([`Gracias por avisar 🙏 Tu operación${monto} figura como completada. Lo revisamos con Yordanys y te escribimos por aquí.`],
-                    [`Obrigado por avisar 🙏 Sua operação${monto} aparece como concluída. Vamos conferir com o Yordanys e te escrevemos por aqui.`], lang)
-                : pickL([`Gracias por avisar 🙏 Revisamos tu operación${monto} con Yordanys y te escribimos por aquí.`],
-                    [`Obrigado por avisar 🙏 Vamos conferir sua operação${monto} com o Yordanys e te escrevemos por aqui.`], lang);
-        await enviarSeguro(phone, m);
-        return m;
-    }
-
-    return await responderEstadoOperacion(phone, operacion, lang);
-}
-
-// "ya llegó" (afirmación): agradecimiento breve si hay una operación real;
-// sin operación es un acuse más y se queda en silencio. Nunca cambia estados.
-async function atenderAvisoLlegada(phone, lang, reportar) {
-    let operaciones;
-    try { operaciones = await obtenerOperacionesRecientes(phone, 1); }
-    catch (e) { console.error("❌ Aviso de llegada: no se pudo leer la operación:", e.message); operaciones = []; }
-    if (!operaciones.length) { reportar("acuse_corto"); return ""; }
-    const m = pickL(["¡Qué bueno! 😊 Gracias por avisar.", "¡Excelente! Gracias por confirmarlo 😊"],
-        ["Que bom! 😊 Obrigado por avisar.", "Ótimo! Obrigado por confirmar 😊"], lang);
-    await enviarSeguro(phone, m);
-    return m;
-}
-
-// Aviso al operador: una vez cada 30 min por cliente + incidencia +
-// operación (incidencias distintas sí avisan). Si el envío falla no se
-// registra, para que el siguiente mensaje del cliente lo reintente.
-const VENTANA_AVISO_INCIDENCIA_MS = 30 * 60 * 1000;
-const avisosIncidencia = new Map();
-async function avisarOperadorIncidencia(phone, nombre, incidencia, operacion) {
-    const ahora = Date.now();
-    for (const [clave, ts] of avisosIncidencia) if (ahora - ts >= VENTANA_AVISO_INCIDENCIA_MS) avisosIncidencia.delete(clave);
-    const clave = `${phone}|${incidencia}|${operacion?.id ?? "-"}`;
-    if (avisosIncidencia.has(clave)) return "ya_avisado";
-    const adminPhone = getAdminPhone();
-    if (!adminPhone) return "sin_operador";
-    const detalle = operacion
-        ? `🧾 Operación #${operacion.id} (${operacion.status})${Number(operacion.monto) > 0 ? ` R$${fmt(operacion.monto)}` : ""}`
-        : "🧾 No se pudo consultar el estado de la operación";
-    try {
-        const aceptado = await enviarSeguro(adminPhone,
-            `⚠️ *CLIENTE REPORTA QUE NO RECIBIÓ EL DINERO*\n\n👤 Cliente: ${nombre || "-"}\n📱 Teléfono: ${phone}\n${detalle}\n\nRevisar con el cliente. El bot no cambió ningún estado.`);
-        if (aceptado !== true) throw new Error("el proveedor no aceptó el aviso");
-        avisosIncidencia.set(clave, ahora);
-        return "avisado";
-    } catch (e) {
-        console.error("❌ No se pudo avisar al operador de la incidencia:", e.message);
-        return "fallo";
-    }
-}
-
 async function obtenerOperacionActiva(phone) {
     const ultima = await obtenerUltimaOperacion(phone);
     return ultima && ["pendiente", "confirmada"].includes(String(ultima.status).toLowerCase()) ? ultima : null;
@@ -1235,12 +1077,6 @@ async function responderEstadoOperacion(phone, operacion, lang) {
         mensaje = lang === "pt"
             ? `Sua operação${montoTxt} foi concluída ✅`
             : `Tu operación${montoTxt} se completó ✅`;
-    } else if (status === "cerrada_administrativa") {
-        // Pago verificado y cerrada por el equipo SIN entrega comprobada:
-        // nunca se presenta como completada ni entregada.
-        mensaje = lang === "pt"
-            ? `Sua operação${montoTxt} foi encerrada pela equipe. Se tiver qualquer dúvida sobre o recebimento, o Yordanys confere os detalhes com você.`
-            : `Tu operación${montoTxt} fue cerrada por el equipo. Si tienes cualquier duda sobre la recepción, Yordanys revisa los detalles contigo.`;
     } else if (["expirada", "cancelada", "cancelada_por_operador", "rechazada"].includes(status)) {
         const estadoVisible = ({ expirada: "Expirada", cancelada: "Cancelada", cancelada_por_operador: "Cancelada", rechazada: "Rechazada" })[status];
         mensaje = lang === "pt"
@@ -1342,7 +1178,5 @@ module.exports = {
     detectarImagenUnificada, detectarComprobantePDF, procesarMensaje, logResultadoMensaje, extraerMonto, detectarTarjetaTexto,
     // exportada aparte para pruebas automáticas del formato de saludo sin
     // pasar por todo el router -- es pura, no manda WhatsApp ni toca la DB.
-    construirSaludo,
-    // Solo para pruebas: reinicia la ventana de avisos al operador.
-    _reiniciarAvisosIncidencia: () => avisosIncidencia.clear()
+    construirSaludo
 };
