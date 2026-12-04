@@ -382,6 +382,9 @@ async function ejecutarRecordatorios(dependencies = {}) {
 // ─────────────────────────────────────────
 
 const VIGENCIA_INTENCION_COMERCIAL_MS = 48 * 60 * 60 * 1000; // fin de la onda de 24 h
+// Una cotización vencida registrada menos de 1 h después de la operación se
+// considera parte de esa misma conversación (recálculo), no un abandono.
+const MARGEN_MISMA_CONVERSACION_MS = 60 * 60 * 1000;
 
 function reconciliacionAutomaticaActiva(dependencies = {}) {
     if (typeof dependencies.reconciliarEstados === "boolean") return dependencies.reconciliarEstados;
@@ -416,7 +419,8 @@ function derivarEstadoCRM({ estadoCrm = null, fechaCotizacion = null, operacionA
         }
         // Un comprobante recibido sin operación no es abandono: requiere revisión.
         if (estadoCrm === "esperando_comprobante") return { estado: estadoCrm, motivo: "comprobante_sin_operacion" };
-        return { estado: "abandono", motivo: "cotizacion_vencida_sin_operacion" };
+        if (operacionTs === null || cotizacionTs - operacionTs >= MARGEN_MISMA_CONVERSACION_MS)
+            return { estado: "abandono", motivo: "cotizacion_vencida_sin_operacion" };
     }
 
     if (ultimaOperacion) {
@@ -783,6 +787,7 @@ module.exports = {
     derivarEstadoCRM,
     reconciliarEstadosCRM,
     sincronizarEstadoCRM,
+    leerEntradasEstadoCRM,
     estadoCRM,
 
     // Recordatorios

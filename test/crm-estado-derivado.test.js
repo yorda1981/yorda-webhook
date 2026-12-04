@@ -163,3 +163,9 @@ test("la reconciliación periódica está apagada por defecto: un despliegue no 
     assert.ok(consultas.some(q => /json_build_object/.test(q)));
     if (anterior !== undefined) process.env.CRM_RECONCILIACION = anterior;
 });
+
+test("cotización vencida registrada < 1 h después de la operación: es la misma conversación, no abandono", () => {
+    assert.equal(derivar({ estadoCrm: "completado", fechaCotizacion: hace(72), ultimaOperacion: op("completada", 72.5) }).estado, "completado");
+    assert.equal(derivar({ estadoCrm: "completado", fechaCotizacion: hace(72), ultimaOperacion: op("completada", 74) }).estado, "abandono");
+    assert.equal(derivar({ estadoCrm: "completado", fechaCotizacion: hace(1), ultimaOperacion: op("completada", 1.5) }).estado, "cotizado", "una cotización vigente se respeta siempre");
+});
