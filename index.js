@@ -749,7 +749,7 @@ app.post("/admin/confirmar-operacion/:id", adminWriteLimiter, verificarToken, as
         }
 
         try {
-            await crm.actualizarEstadoCRM(operacion.phone, "confirmada");
+            await crm.sincronizarEstadoCRM(operacion.phone);
         } catch (e) {
             console.error("⚠️ Error actualizando estado CRM tras confirmar:", e.message);
         }
@@ -802,8 +802,8 @@ app.post("/admin/completar-operacion/:id", adminWriteLimiter, verificarToken, as
         }
 
         try {
-            await crm.actualizarEstadoCRM(operacion.phone, "completado");
             await limpiarSesion(operacion.phone);
+            await crm.sincronizarEstadoCRM(operacion.phone);
         } catch (e) {
             console.error("⚠️ Error cerrando estado CRM tras completar:", e.message);
         }
@@ -826,6 +826,7 @@ app.post("/admin/operaciones/:id/cancelar", adminWriteLimiter, verificarToken, a
             const status = r.code === "NO_ENCONTRADA" ? 404 : r.code === "MOTIVO_REQUERIDO" ? 400 : 409;
             return res.status(status).json({ success: false, error: r.error, code: r.code });
         }
+        if (r.operacion?.phone) await crm.sincronizarEstadoCRM(r.operacion.phone);
         res.json({ success: true, notificado: r.notificado });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });

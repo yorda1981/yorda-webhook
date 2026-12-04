@@ -176,6 +176,9 @@ for (const [name, options, motivo] of [
     ["el cliente volvió a escribir después de encolarse", { replied: true }, "CLIENT_REPLIED"],
     ["ya existe una operación posterior a la cotización", { operationAfterQuote: true }, "OPERATION_AFTER_QUOTE"],
     ["la cotización ya se completó", { estadoCrm: "completado" }, "QUOTE_ALREADY_COMPLETED"],
+    ["el pago ya está confirmado", { estadoCrm: "confirmada" }, "QUOTE_NO_LONGER_OPEN"],
+    ["la operación se cerró administrativamente", { estadoCrm: "cerrada_administrativa" }, "QUOTE_NO_LONGER_OPEN"],
+    ["la cotización ya es abandono", { estadoCrm: "abandono" }, "QUOTE_NO_LONGER_OPEN"],
     ["el contacto venció", { expired: true }, "EXPIRED"],
     ["hay pausa humana / operación activa", { active: true }, "ACTIVE_OPERATION"]
 ]) {

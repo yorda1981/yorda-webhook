@@ -154,6 +154,10 @@ async function validateQueuedContact(client, row, now = new Date()) {
         if (!row.metadata?.quoteAt || !customer.fecha_cotizacion || new Date(row.metadata.quoteAt).getTime() !== new Date(customer.fecha_cotizacion).getTime()) return "QUOTE_CHANGED";
         if (customer.estado_crm === "completado") return "QUOTE_ALREADY_COMPLETED";
         if (customer.operation_after_quote) return "OPERATION_AFTER_QUOTE";
+        // Solo una cotización todavía abierta admite seguimiento (ver
+        // derivarEstadoCRM en crm.js): confirmada, cerrada, cancelada,
+        // abandono o comprobante recibido ya no son "cotización pendiente".
+        if (!["cotizado", "esperando_pix"].includes(customer.estado_crm)) return "QUOTE_NO_LONGER_OPEN";
     }
     if (["CAMPAIGN", "REFERRAL", "DIRECTOR"].includes(row.source) && row.metadata?.approved !== true) return "APPROVAL_REQUIRED";
     if (row.metadata?.campaignId) {

@@ -67,9 +67,14 @@ async function collectCommercialSnapshot(db = pool) {
             (SELECT COUNT(*) FROM customers
              WHERE estado_crm IN ('cotizado', 'esperando_pix')
                AND fecha_cotizacion >= NOW() - INTERVAL '48 hours')::int AS cotizaciones_sin_cierre_48h,
+            -- Abandono real = cotización vencida (> 48 h) sin operación (ver
+            -- derivarEstadoCRM en crm.js). Entró en abandono en los últimos
+            -- 7 días si su cotización es de hace 2 a 9 días; updated_at no
+            -- sirve, cambia con cualquier mensaje del cliente.
             (SELECT COUNT(*) FROM customers
              WHERE estado_crm = 'abandono'
-               AND updated_at >= NOW() - INTERVAL '7 days')::int AS abandonos_7d,
+               AND fecha_cotizacion >= NOW() - INTERVAL '9 days'
+               AND fecha_cotizacion <  NOW() - INTERVAL '48 hours')::int AS abandonos_7d,
             (SELECT COUNT(*) FROM operations
              WHERE created_at >= NOW() - INTERVAL '24 hours')::int AS operaciones_24h,
             (SELECT COUNT(*) / 7.0 FROM operations

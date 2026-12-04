@@ -341,6 +341,19 @@ async function onOperacionCompletada(phone, lang, nombre) {
  *   3) 7 d   sin actividad   (reactivación suave)
  */
 async function ejecutarRecordatorios(dependencies = {}) {
+    // Primero se alinea estado_crm con las operaciones reales, para que las
+    // rondas no recuerden cotizaciones ya pagadas, cerradas o vencidas. Se
+    // activa con CRM_RECONCILIACION=on DESPUÉS de la regularización histórica
+    // autorizada (scripts/crm/regularizar-estado-crm.js): así un despliegue
+    // nunca corrige datos existentes por sí solo.
+    if (reconciliacionAutomaticaActiva(dependencies)) {
+        try {
+            const cambios = await reconciliarEstadosCRM({ db: dependencies.pool || pool });
+            if (cambios.length) console.log(`🧭 CRM: ${cambios.length} estado(s) alineado(s) con operaciones/cotizaciones reales`);
+        } catch (e) {
+            console.error("❌ CRM reconciliación de estados:", e.message);
+        }
+    }
     try {
         await onda30min(dependencies);
         await onda24h(dependencies);
@@ -348,6 +361,115 @@ async function ejecutarRecordatorios(dependencies = {}) {
     } catch (e) {
         console.error("❌ CRM recordatorios:", e.message);
     }
+}
+
+// ─────────────────────────────────────────
+// ESTADO CRM DERIVADO
+//
+// estado_crm resume la situación COMERCIAL del cliente a partir de dos
+// fuentes: la operación real (operations) y la intención comercial vigente
+// (customers.fecha_cotizacion). Vocabulario:
+//   cotizado / esperando_pix   cotización vigente (PIX aún no enviado / enviado)
+//   esperando_comprobante      comprobante recibido u operación pendiente de verificar
+//   confirmada                 pago confirmado, entrega en proceso
+//   completado                 operación completada (entrega realizada)
+//   cerrada_administrativa     pago verificado, cerrada sin entrega comprobada
+//   cancelada                  operación cancelada/rechazada/expirada
+//   abandono                   cotización vencida (> 48 h) sin ninguna operación
+//   nuevo_cliente              sin cotización ni operación
+// Una operación activa manda; si no, una cotización POSTERIOR a la última
+// operación manda sobre esa operación histórica.
+// ─────────────────────────────────────────
+
+const VIGENCIA_INTENCION_COMERCIAL_MS = 48 * 60 * 60 * 1000; // fin de la onda de 24 h
+
+function reconciliacionAutomaticaActiva(dependencies = {}) {
+    if (typeof dependencies.reconciliarEstados === "boolean") return dependencies.reconciliarEstados;
+    return String(process.env.CRM_RECONCILIACION || "").toLowerCase() === "on";
+}
+const ESTADOS_INTENCION = ["cotizado", "esperando_pix", "esperando_comprobante"];
+const ESTADO_CRM_POR_OPERACION_FINAL = {
+    completada: "completado",
+    cerrada_administrativa: "cerrada_administrativa",
+    cancelada: "cancelada",
+    cancelada_por_operador: "cancelada",
+    rechazada: "cancelada",
+    expirada: "cancelada"
+};
+
+function ts(valor) {
+    const t = valor ? new Date(valor).getTime() : NaN;
+    return Number.isFinite(t) ? t : null;
+}
+
+function derivarEstadoCRM({ estadoCrm = null, fechaCotizacion = null, operacionActiva = null, ultimaOperacion = null } = {}, ahora = Date.now()) {
+    const activa = String(operacionActiva?.status || "").toLowerCase();
+    if (activa === "pendiente") return { estado: "esperando_comprobante", motivo: "operacion_pendiente_de_verificacion" };
+    if (activa === "confirmada") return { estado: "confirmada", motivo: "pago_confirmado_entrega_en_proceso" };
+
+    const cotizacionTs = ts(fechaCotizacion);
+    const operacionTs = ts(ultimaOperacion?.created_at);
+    const intencionNueva = cotizacionTs !== null && (operacionTs === null || cotizacionTs > operacionTs);
+    if (intencionNueva) {
+        if (ahora - cotizacionTs <= VIGENCIA_INTENCION_COMERCIAL_MS) {
+            return { estado: ESTADOS_INTENCION.includes(estadoCrm) ? estadoCrm : "cotizado", motivo: "cotizacion_vigente" };
+        }
+        // Un comprobante recibido sin operación no es abandono: requiere revisión.
+        if (estadoCrm === "esperando_comprobante") return { estado: estadoCrm, motivo: "comprobante_sin_operacion" };
+        return { estado: "abandono", motivo: "cotizacion_vencida_sin_operacion" };
+    }
+
+    if (ultimaOperacion) {
+        const status = String(ultimaOperacion.status || "").toLowerCase();
+        const estado = ESTADO_CRM_POR_OPERACION_FINAL[status];
+        return estado ? { estado, motivo: `ultima_operacion_${status}` } : { estado: estadoCrm, motivo: "estado_de_operacion_no_reconocido" };
+    }
+    if (estadoCrm === "esperando_comprobante") return { estado: estadoCrm, motivo: "comprobante_sin_operacion" };
+    return { estado: "nuevo_cliente", motivo: "sin_cotizacion_ni_operacion" };
+}
+
+// Datos mínimos para derivar el estado (sin datos personales más allá del
+// teléfono como clave). Con `phone` lee un cliente; sin él, todos.
+async function leerEntradasEstadoCRM(db = pool, phone = null) {
+    const r = await db.query(`
+        SELECT c.phone, c.estado_crm, c.fecha_cotizacion,
+            (SELECT json_build_object('status', o.status, 'created_at', o.created_at) FROM operations o
+              WHERE o.phone = c.phone ORDER BY o.id DESC LIMIT 1) AS ultima_operacion,
+            (SELECT json_build_object('status', o.status, 'created_at', o.created_at) FROM operations o
+              WHERE o.phone = c.phone AND o.status IN ('pendiente','confirmada') ORDER BY o.id DESC LIMIT 1) AS operacion_activa
+        FROM customers c
+        WHERE ($1::text IS NULL OR c.phone = $1)
+    `, [phone]);
+    return r.rows;
+}
+
+// Calcula (y con aplicar=true guarda) las transiciones necesarias. La
+// escritura es optimista (solo si estado_crm no cambió entretanto),
+// idempotente y no toca updated_at ni ninguna otra columna.
+async function reconciliarEstadosCRM({ db = pool, phone = null, aplicar = true, ahora = Date.now() } = {}) {
+    const cambios = [];
+    for (const row of await leerEntradasEstadoCRM(db, phone)) {
+        const { estado, motivo } = derivarEstadoCRM({
+            estadoCrm: row.estado_crm, fechaCotizacion: row.fecha_cotizacion,
+            operacionActiva: row.operacion_activa, ultimaOperacion: row.ultima_operacion
+        }, ahora);
+        if (!estado || estado === row.estado_crm) continue;
+        if (aplicar) {
+            const u = await db.query(
+                "UPDATE customers SET estado_crm = $2 WHERE phone = $1 AND estado_crm IS NOT DISTINCT FROM $3",
+                [row.phone, estado, row.estado_crm]
+            );
+            if (!u.rowCount) continue;
+        }
+        cambios.push({ phone: row.phone, de: row.estado_crm, a: estado, motivo });
+    }
+    return cambios;
+}
+
+async function sincronizarEstadoCRM(phone, db = pool) {
+    if (!phone) return [];
+    try { return await reconciliarEstadosCRM({ db, phone }); }
+    catch (e) { console.warn("⚠️ CRM: no se pudo sincronizar estado_crm:", e.message); return []; }
 }
 
 // ── Onda 1: 30 minutos ──────────────────
@@ -658,6 +780,9 @@ module.exports = {
 
     // Estado CRM
     actualizarEstadoCRM,
+    derivarEstadoCRM,
+    reconciliarEstadosCRM,
+    sincronizarEstadoCRM,
     estadoCRM,
 
     // Recordatorios
