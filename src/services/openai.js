@@ -517,7 +517,8 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
                 // FIX: el cliente ya indicó la tarjeta en ESTE mensaje (texto) — no hay que
                 // volver a preguntar cuál usar aunque tenga varias guardadas de antes.
                 const montoPago = await montoPagoEnReales(cli2);
-                const m = lang === "pt" ? `Cartão salvo! 💳\n\nVou te mandar o PIX para pagar R$${fmt(montoPago)} 👇` : `¡Tarjeta guardada! 💳\n\nTe envío el PIX para pagar R$${fmt(montoPago)} 👇`;
+                const pagar = montoPago ? ` para pagar R$${fmt(montoPago)}` : "";
+                const m = lang === "pt" ? `Cartão salvo! 💳\n\nVou te mandar o PIX${pagar} 👇` : `¡Tarjeta guardada! 💳\n\nTe envío el PIX${pagar} 👇`;
                 await enviarSeguro(phone, m);
                 return await _enviarPIXFinal(phone, cli2, esEs);
             }
@@ -800,8 +801,10 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
             if (esAcuseCorto(txt)) { reportar("acuse_corto"); return ""; }
             const mismoMonto = /^\d+$/.test(txt.trim()) && Number(txt.trim()) === Number(cliente?.ultimo_monto);
             const otroMonto = esBareMontoValido(txt);
-            if (tieneOperacionEnCurso(cliente) && cliente?.estado === "aguardando_comprovante" && otroMonto !== null && !mismoMonto) {
-                const actual = fmt(await montoPagoEnReales(cliente));
+            const montoActual = (tieneOperacionEnCurso(cliente) && cliente?.estado === "aguardando_comprovante" && otroMonto !== null && !mismoMonto)
+                ? await montoPagoEnReales(cliente) : null;
+            if (montoActual) {
+                const actual = fmt(montoActual);
                 const m = esEs
                     ? `Tu envío actual es de R$${actual}. ¿Quieres cambiarlo a R$${fmt(otroMonto)}? Responde *sí* y te cotizo el nuevo monto; si no, seguimos con el de R$${actual} 😊`
                     : `Seu envio atual é de R$${actual}. Quer mudar para R$${fmt(otroMonto)}? Responda *sim* e eu cotizo o novo valor; se não, seguimos com o de R$${actual} 😊`;
@@ -884,8 +887,12 @@ function logResultadoMensaje(phone, resultado = "respondido") {
 async function montoPagoEnReales(cliente) {
     const tipoOp = cliente.tipo_favorito || "brl_cup";
     if (tipoOp === "brl_cup") return Number(cliente.ultimo_monto);
+    // Recargas: precio fijo en R$ (ultimo_monto). El resto sale del
+    // calculador validado; sin tasa válida -> null (el caller no muestra
+    // importe en vez de mostrar uno falso, p. ej. los USD como si fueran R$).
+    if (tipoOp.startsWith("recarga_")) return Number(cliente.ultimo_monto) > 0 ? Number(cliente.ultimo_monto) : null;
     const r = await calcularOperacion({ tipo: tipoOp, valor: cliente.ultimo_monto });
-    return r ? (r.cup ?? r.brl) : Number(cliente.ultimo_monto);
+    return r ? (r.cup ?? r.brl) : null;
 }
 
 function extraerMonto(txt, text) {
@@ -1049,14 +1056,15 @@ function construirSaludo({ lang, esRegistrado, frecuente, nombre, franja }) {
 // monto y la tarjeta guardados en el estado del cliente (nada se recalcula
 // ni se inventa).
 async function continuarOperacionEnCurso(phone, cliente, esEs) {
-    const monto = fmt(await montoPagoEnReales(cliente));
+    const montoPago = await montoPagoEnReales(cliente);
+    const de = montoPago ? ` de R$${fmt(montoPago)}` : "";
     const tarjeta = cliente?.tarjeta || cliente?.tarjeta_frecuente;
     const destino = tarjeta ? (esEs ? ` a la tarjeta •••• ${String(tarjeta).slice(-4)}` : ` para o cartão •••• ${String(tarjeta).slice(-4)}`) : "";
     const m = cliente?.estado === "aguardando_comprovante"
-        ? (esEs ? `Tu envío de R$${monto}${destino} está listo para pagar 😊 Cuando hagas el PIX, mándame el comprobante 📎`
-                : `Seu envio de R$${monto}${destino} está pronto para pagar 😊 Quando fizer o PIX, me manda o comprovante 📎`)
-        : (esEs ? `Tengo tu envío de R$${monto}${destino} 😊 ¿Te envío el PIX para pagar?`
-                : `Tenho seu envio de R$${monto}${destino} 😊 Te mando o PIX para pagar?`);
+        ? (esEs ? `Tu envío${de}${destino} está listo para pagar 😊 Cuando hagas el PIX, mándame el comprobante 📎`
+                : `Seu envio${de}${destino} está pronto para pagar 😊 Quando fizer o PIX, me manda o comprovante 📎`)
+        : (esEs ? `Tengo tu envío${de}${destino} 😊 ¿Te envío el PIX para pagar?`
+                : `Tenho seu envio${de}${destino} 😊 Te mando o PIX para pagar?`);
     await enviarSeguro(phone, m);
     return m;
 }
@@ -1323,7 +1331,8 @@ async function manejarImagen(phone, pushName, cliente, imageUrl, lang, esEs) {
                 // FIX: el cliente ya indicó la tarjeta en ESTE mensaje (foto) — no hay que
                 // volver a preguntar cuál usar aunque tenga varias guardadas de antes.
                 const montoPago = await montoPagoEnReales(cli2);
-                const m = lang === "pt" ? `Cartão salvo! 💳\n\nVou te mandar o PIX para pagar R$${fmt(montoPago)} 👇` : `¡Tarjeta guardada! 💳\n\nTe envío el PIX para pagar R$${fmt(montoPago)} 👇`;
+                const pagar = montoPago ? ` para pagar R$${fmt(montoPago)}` : "";
+                const m = lang === "pt" ? `Cartão salvo! 💳\n\nVou te mandar o PIX${pagar} 👇` : `¡Tarjeta guardada! 💳\n\nTe envío el PIX${pagar} 👇`;
                 await enviarSeguro(phone, m);
                 return await _enviarPIXFinal(phone, cli2, esEs);
             }

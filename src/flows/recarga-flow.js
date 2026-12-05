@@ -20,6 +20,7 @@ async function leerRecargas() {
         const r = await pool.query(`
             SELECT * FROM recargas
             WHERE activa = true
+              AND precio > 0
               AND (disponible_hasta IS NULL OR disponible_hasta >= NOW())
             ORDER BY tipo
         `);

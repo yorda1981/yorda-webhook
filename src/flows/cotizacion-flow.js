@@ -244,6 +244,10 @@ async function cotizarCUPInverso(phone, pushName, montoCUP, lang) {
     // Matemática por tramos en src/services/calculator.js (compartida con el
     // alta manual de transferencias del dashboard).
     const { realesNecesarios, tasaUsada } = calcularCUPInversoConTasas(montoCUP, t);
+    // Misma validación que calcularTransferenciaManual: sin tramos válidos o
+    // con un resultado no finito/<= 0 no se cotiza (nunca R$NaN/Infinity).
+    const tramosOk = ["brl_0", "brl_100", "brl_500", "brl_1000"].every(k => Number(t[k]) > 0);
+    if (!tramosOk || !Number.isFinite(realesNecesarios) || realesNecesarios <= 0) return null;
 
     const cupFmt = montoCUP >= 1000
         ? (montoCUP / 1000 % 1 === 0 ? `${montoCUP/1000} mil` : `${(montoCUP/1000).toFixed(1)} mil`)

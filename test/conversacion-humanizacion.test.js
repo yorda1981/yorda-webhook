@@ -717,3 +717,19 @@ test("USD efectivo: la cotización muestra el total en reales, nunca 'R$NaN'", a
     assert.doesNotMatch(r, /NaN|undefined/);
     assert.match(r, /100 USD = R\$30\.000|100 USD = R\$30000/);
 });
+
+test("sin tasa válida para Prepago no se cotiza ningún importe falso (NaN/0)", async (t) => {
+    const mundo = mockMundoConversacional(t, { tasas: { ...TASAS_DEFAULT, usd1: 300 } });
+    await procesarMensaje("5511900000921", "100 usd prepago", "Cliente");
+    for (const { msg } of mensajesEnviados) assert.doesNotMatch(String(msg), /NaN|Infinity|undefined|R\$0\b/);
+    assert.notEqual(mundo.customers.get("5511900000921")?.tipo_favorito, "usd_prepago");
+});
+
+test("modalidad USD sin definir: retomar el envío no muestra los USD como si fueran reales", async (t) => {
+    const mundo = mockMundoConversacional(t, { tasas: TASAS_DEFAULT });
+    const phone = "5511900000922";
+    mundo.customers.set(phone, { phone, ultimo_monto: 100, tipo_favorito: "usd_pendiente_modalidad",
+        estado: "aguardando_comprovante", fecha_estado: new Date().toISOString(), fecha_cotizacion: new Date().toISOString(), tarjeta_frecuente: "9200123412341234" });
+    const r = await procesarMensaje(phone, "quiero enviar dinero a cuba", "Cliente");
+    assert.doesNotMatch(String(r), /R\$100\b|NaN|R\$0\b/);
+});

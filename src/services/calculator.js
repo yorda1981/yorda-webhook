@@ -17,7 +17,18 @@ async function leerTasas() {
 // Lógica pura de cálculo — no toca la base de datos, así se puede probar sola
 // (ver test/calculator.test.js). calcularOperacion() de abajo es solo el que
 // lee las tasas de la DB y se las pasa a esta.
-function calcularConTasas({ tipo, valor, tasas, nivelVip }) {
+// Ningún importe NaN, infinito, negativo, cero o indefinido sale de aquí:
+// una tasa ausente/0 o un monto inválido devuelven null, que todos los
+// llamadores ya tratan como "no se puede cotizar" (nunca se inventa un valor).
+function calcularConTasas(args) {
+    const r = calcularSinValidar(args);
+    if (!r) return null;
+    const total = r.cup ?? r.brl;
+    const ok = [r.valor, r.tasa, total].every(n => typeof n === "number" && Number.isFinite(n) && n > 0);
+    return ok ? r : null;
+}
+
+function calcularSinValidar({ tipo, valor, tasas, nivelVip }) {
     if (!tasas) return null;
     const monto = Number(valor);
     const nivel = Number(nivelVip || 0);

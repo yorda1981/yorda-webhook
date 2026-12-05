@@ -78,10 +78,8 @@ test("mlc: usa la tasa mlc", () => {
     assert.equal(r.cup, Math.floor(50 * 270));
 });
 
-test("mlc sin tasa configurada (null) -> no revienta, usa 0", () => {
-    const r = calcularConTasas({ tipo: "mlc", valor: 50, tasas: { ...TASAS, mlc: null } });
-    assert.equal(r.tasa, 0);
-    assert.equal(r.cup, 0);
+test("mlc sin tasa configurada (null) -> null: nunca cotiza R$0 (cotizarMLC responde 'no disponible')", () => {
+    assert.equal(calcularConTasas({ tipo: "mlc", valor: 50, tasas: { ...TASAS, mlc: null } }), null);
 });
 
 test("tipo desconocido -> null, no revienta", () => {

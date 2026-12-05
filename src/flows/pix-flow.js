@@ -335,7 +335,7 @@ async function intentarCompletarOperacion(phone, pushName, cliente, esEs) {
         phone,
         nombre:  pushName || cliente.nombre || "Cliente",
         monto:   cliente.ultimo_monto,
-        cup:     resultado?.cup || 0,
+        cup:     resultado?.cup ?? resultado?.brl ?? 0,
         tarjeta: cliente.tarjeta || cliente.tarjeta_frecuente || "",
         titular: cliente.titular || cliente.titular_frecuente || "",
         banco:   cliente.banco_detectado || "",
@@ -399,6 +399,9 @@ async function intentarCompletarOperacion(phone, pushName, cliente, esEs) {
 
     const tipoOp   = cliente.tipo_favorito || "brl_cup";
     const totalBrl = resultado?.cup ?? resultado?.brl ?? 0;
+    // Sin cálculo válido (tasa ausente o modalidad sin definir) nunca se
+    // muestra "R$0"/"0 CUP": queda para revisión manual del operador.
+    const porConfirmar = "por confirmar (revisión manual)";
     let lineasMonto;
     if (tipoOp.startsWith("recarga_")) {
         // Las recargas no tienen tasa/CUP — es un precio fijo de la tabla `recargas`,
@@ -410,11 +413,11 @@ async function intentarCompletarOperacion(phone, pushName, cliente, esEs) {
         const saldoTxt         = infoRecarga?.descripcion ? `\n\n📶 ${infoRecarga.descripcion}` : "";
         lineasMonto = `📱 Recarga ${tipoRecargaLabel}${saldoTxt}\n\n💵 Pagado: R$${cliente.ultimo_monto}`;
     } else if (tipoOp.startsWith("usd")) {
-        lineasMonto = `🇨🇺 Recibe: ${cliente.ultimo_monto} USD\n\n💵 Paga: R$${fmt(totalBrl)}`;
+        lineasMonto = `🇨🇺 Recibe: ${cliente.ultimo_monto} USD\n\n💵 Paga: ${totalBrl > 0 ? `R$${fmt(totalBrl)}` : porConfirmar}`;
     } else if (tipoOp === "mlc") {
-        lineasMonto = `🇨🇺 Recibe: ${cliente.ultimo_monto} MLC\n\n💵 Paga: R$${fmt(totalBrl)}`;
+        lineasMonto = `🇨🇺 Recibe: ${cliente.ultimo_monto} MLC\n\n💵 Paga: ${totalBrl > 0 ? `R$${fmt(totalBrl)}` : porConfirmar}`;
     } else {
-        lineasMonto = `💵 Enviado: R$${cliente.ultimo_monto}\n\n🇨🇺 Recibe: ${fmt(resultado?.cup || 0)} CUP`;
+        lineasMonto = `💵 Enviado: R$${cliente.ultimo_monto}\n\n🇨🇺 Recibe: ${resultado?.cup > 0 ? `${fmt(resultado.cup)} CUP` : porConfirmar}`;
     }
 
     const msgOperacion = `📥 *OPERACIÓN ${opId}PENDIENTE*
