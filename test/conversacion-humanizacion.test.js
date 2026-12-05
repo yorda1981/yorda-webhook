@@ -615,3 +615,10 @@ test("BLOQUEO: sigue teniendo prioridad absoluta -- ni una frase de corrección 
     // sin importar qué tan natural sea la frase que mandaría después.
     assert.equal(await estaBloqueado("5511900010018"), true);
 });
+
+test("USD efectivo: la cotización muestra el total en reales, nunca 'R$NaN'", async (t) => {
+    mockMundoConversacional(t, { tasas: { ...TASAS_DEFAULT, usd1: 300 } });
+    const r = await procesarMensaje("5511900000920", "100 usd efectivo", "Cliente");
+    assert.doesNotMatch(r, /NaN|undefined/);
+    assert.match(r, /100 USD = R\$30\.000|100 USD = R\$30000/);
+});

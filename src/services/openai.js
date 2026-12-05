@@ -883,7 +883,7 @@ async function montoPagoEnReales(cliente) {
     const tipoOp = cliente.tipo_favorito || "brl_cup";
     if (tipoOp === "brl_cup") return Number(cliente.ultimo_monto);
     const r = await calcularOperacion({ tipo: tipoOp, valor: cliente.ultimo_monto });
-    return r ? r.cup : Number(cliente.ultimo_monto);
+    return r ? (r.cup ?? r.brl) : Number(cliente.ultimo_monto);
 }
 
 function extraerMonto(txt, text) {

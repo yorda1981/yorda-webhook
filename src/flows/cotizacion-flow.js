@@ -87,13 +87,16 @@ async function cotizarUSD(phone, pushName, valorFinal, tipo, lang, esEs) {
         fechaEstado: new Date().toISOString(),
         fechaCotizacion: new Date().toISOString()
     });
-    await commercialFunnel.crearCotizacion({ phone, tipo, monto: valorFinal, salida: r.cup });
+    await commercialFunnel.crearCotizacion({ phone, tipo, monto: valorFinal, salida: r.cup ?? r.brl });
     await crm.onCotizacion(phone, lang);
 
     const nivelVip  = await nivelVipPhone(phone);
     const oferta    = await leerOferta(nivelVip > 0);
     const ofertaMsg = oferta ? `\n\n🔥 *OFERTA:* ${oferta}` : "";
-    const res = `💵 ${valorFinal} USD = R$${fmt(r.cup)} 🇧🇷${ofertaMsg}\n\n${pickL(CIERRES_COT, CIERRES_COT_PT, lang)}`;
+    // usd_efectivo devuelve el total en `brl` (calculator.js); el resto en
+    // `cup`. Mismo criterio que pix-flow.js (cup ?? brl). Antes: "R$NaN".
+    const totalBRL = r.cup ?? r.brl;
+    const res = `💵 ${valorFinal} USD = R$${fmt(totalBRL)} 🇧🇷${ofertaMsg}\n\n${pickL(CIERRES_COT, CIERRES_COT_PT, lang)}`;
     await enviarSeguro(phone, res);
     return res;
 }
