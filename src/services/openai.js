@@ -12,7 +12,7 @@ const {
     clienteEstaOcupado, tieneContextoReemplazable, esFraseDeAbandonoExplicito,
     debeCompletarConMontoPendiente, debeConfirmarCotizacion, tieneTarjetaGuardada, esConsultaTasas, esIntencionSinMonto, esMensajeDeNegocio, yaAvisoEntregaReciente,
     separarSaludo, esPedidoDePix, tieneOperacionEnCurso, contextoPagoConversacionalVencido, comprobanteStagingVigente, preguntaElMonto, esConsultaEstadoOperacion, esSeguimientoEntrega,
-    contextoUtilizable, interpretarSeleccionOpcion, interpretarTarjetaPorPalabra, monedaPendienteDeContexto,
+    contextoUtilizable, interpretarSeleccionOpcion, interpretarTarjetaPorPalabra, monedaPendienteDeContexto, detectarModalidadUSD,
     esRechazoTarjeta, esPausaTemporal, esSenalConfusion, esCierreNatural, esPreguntaExploratoria,
     esAcuseCorto, esNegativaCorta, esPreguntaSobreEnvioEnCurso, esPreguntaSiguientePaso, clasificarLlegada,
     interpretarAccionRecarga,
@@ -456,16 +456,21 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
         }
 
         // ── Selección Clásica/Prepago USD ──
+        // La respuesta puede traer más de lo preguntado ("tarjeta clásica"):
+        // se usa todo y solo se pregunta lo que falta. Un mensaje con otro
+        // importe sigue al flujo general (cotización nueva).
+        const respuestaUSDVigente = !/\d{2,}/.test(txt) && !!cliente?.fecha_cotizacion &&
+            Date.now() - new Date(cliente.fecha_cotizacion).getTime() <= DOS_HORAS;
         if (cliente?.tipo_favorito === "usd_pendiente_modalidad") {
-            const modalidad = seleccionarModalidadUSD(txt);
+            const modalidad = seleccionarModalidadUSD(txt, respuestaUSDVigente);
             const montoUSD = Number(cliente?.ultimo_monto);
-            if (montoUSD > 0 && modalidad === "efectivo") return await cotizarUSD(phone, pushName, montoUSD, "usd_efectivo", lang, esEs) || "";
             if (montoUSD > 0 && modalidad === "tarjeta") return await preguntarTipoUSD(phone, pushName, montoUSD, lang, esEs) || "";
+            if (montoUSD > 0 && modalidad) return await cotizarUSD(phone, pushName, montoUSD, modalidad, lang, esEs) || "";
             if (/^[1-9]$/.test(txt.trim())) return await preguntarModalidadUSD(phone, pushName, montoUSD, lang, esEs) || "";
         }
 
         if (cliente?.tipo_favorito === "usd_pendiente_tipo") {
-            const tipoUSD = seleccionarTipoTarjetaUSD(txt);
+            const tipoUSD = seleccionarTipoTarjetaUSD(txt, respuestaUSDVigente);
             const montoG  = Number(cliente?.ultimo_monto);
             if (montoG > 0 && tipoUSD) return await cotizarUSD(phone, pushName, montoG, tipoUSD, lang, esEs) || "";
             if (/^[1-9]$/.test(txt.trim())) return await preguntarTipoUSD(phone, pushName, montoG, lang, esEs) || "";
@@ -605,6 +610,10 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
         if (!esMLC && !esUSD && !esMonedaNacional && montoParaContinuidad !== null) {
             const monedaPendiente = monedaPendienteDeContexto(cliente);
             if (monedaPendiente === "mlc") return await cotizarMLC(phone, pushName, montoParaContinuidad, lang) || "";
+            // "usd"/"usd_tarjeta" sin tipo: decide lo dicho en este mensaje y
+            // antes; solo se pregunta lo que falta.
+            if (monedaPendiente === "usd" || monedaPendiente === "usd_tarjeta")
+                return await cotizarUSDSegunModalidad(phone, pushName, montoParaContinuidad, txt, lang, esEs, monedaPendiente);
             if (monedaPendiente && monedaPendiente.startsWith("usd"))
                 return await cotizarUSD(phone, pushName, montoParaContinuidad, monedaPendiente, lang, esEs) || "";
         }
@@ -724,14 +733,7 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
                 }
             }
 
-            const esEfectivo = /efectivo|cash|vender|cambiar|comprar/.test(txt);
-            const esPrepago  = /prepago|nauta|internacional/.test(txt);
-            const esClasica  = /clasica|clásica|bpa|bandec|metropolitano/.test(txt);
-            if (esEfectivo) return await cotizarUSD(phone, pushName, valorFinal, "usd_efectivo", lang, esEs) || "";
-            if (esPrepago) return await cotizarUSD(phone, pushName, valorFinal, "usd_prepago", lang, esEs) || "";
-            if (esClasica) return await cotizarUSD(phone, pushName, valorFinal, "usd_clasica", lang, esEs) || "";
-            if (/tarjeta|cartao/.test(txt)) return await preguntarTipoUSD(phone, pushName, valorFinal, lang, esEs) || "";
-            return await preguntarModalidadUSD(phone, pushName, valorFinal, lang, esEs) || "";
+            return await cotizarUSDSegunModalidad(phone, pushName, valorFinal, txt, lang, esEs);
         }
 
         // FIX 6: BRL→CUP — NO disparar si el cliente está esperando comprobante
@@ -1255,18 +1257,36 @@ async function responderEstadoOperacion(phone, operacion, lang) {
     return mensaje;
 }
 
-function seleccionarModalidadUSD(txt) {
-    const t = norm(txt).trim();
-    if (/^(1|efectivo|cash|dinheiro|em dinheiro)$/.test(t)) return "efectivo";
-    if (/^(2|tarjeta|cartao|para tarjeta|para cartao)$/.test(t)) return "tarjeta";
-    return null;
+// Cotización USD con lo que el cliente YA dijo: modalidad completa -> cotiza
+// directo; solo "tarjeta" -> pregunta Clásica/Prepago; nada -> pregunta
+// efectivo/tarjeta. Única decisión para el flujo general y la continuidad.
+// `previa`: lo que ya había dicho antes ("usd_tarjeta" = tarjeta sin tipo).
+async function cotizarUSDSegunModalidad(phone, pushName, monto, txt, lang, esEs, previa = null) {
+    const modalidad = detectarModalidadUSD(txt) || (previa === "usd_tarjeta" ? "tarjeta" : null);
+    if (modalidad === "tarjeta") return await preguntarTipoUSD(phone, pushName, monto, lang, esEs) || "";
+    if (modalidad) return await cotizarUSD(phone, pushName, monto, modalidad, lang, esEs) || "";
+    return await preguntarModalidadUSD(phone, pushName, monto, lang, esEs) || "";
 }
 
-function seleccionarTipoTarjetaUSD(txt) {
+// Respuesta a "¿efectivo o tarjeta?". Los números del menú se aceptan
+// siempre; el texto libre ("la clásica", "tarjeta prepago") solo mientras
+// la pregunta sigue vigente. Devuelve usd_efectivo|usd_clasica|usd_prepago|tarjeta|null.
+function seleccionarModalidadUSD(txt, textoLibre = true) {
     const t = norm(txt).trim();
-    if (/^(1|clasica|classica|bpa|bandec|metropolitano)$/.test(t)) return "usd_clasica";
-    if (/^(2|prepago|pre pago|nauta|internacional)$/.test(t)) return "usd_prepago";
-    return null;
+    if (/^(1|dinheiro|em dinheiro)$/.test(t)) return "usd_efectivo";
+    if (/^2$/.test(t)) return "tarjeta";
+    if (/^(efectivo|cash|tarjeta|cartao|para tarjeta|para cartao)$/.test(t)) return detectarModalidadUSD(t, { estricto: true });
+    return textoLibre ? detectarModalidadUSD(t, { estricto: true }) : null;
+}
+
+// Respuesta a "¿Clásica o Prepago?". Un "efectivo" también vale (cambió de idea).
+function seleccionarTipoTarjetaUSD(txt, textoLibre = true) {
+    const t = norm(txt).trim();
+    if (/^1$/.test(t)) return "usd_clasica";
+    if (/^2$/.test(t)) return "usd_prepago";
+    const exacta = /^(clasica|classica|bpa|bandec|metropolitano|prepago|pre pago|nauta|internacional)$/.test(t);
+    const m = (exacta || textoLibre) ? detectarModalidadUSD(t, { estricto: true }) : null;
+    return m === "tarjeta" ? null : m;
 }
 
 async function manejarImagen(phone, pushName, cliente, imageUrl, lang, esEs) {
@@ -1321,19 +1341,17 @@ async function manejarImagen(phone, pushName, cliente, imageUrl, lang, esEs) {
 }
 
 async function preguntarCantidadUSD(phone, txt, lang, esEs) {
-    const esClasica = /clasica|clásica|bpa|bandec/.test(txt);
-    const esPrepago = /prepago|nauta|internacional/.test(txt);
-    const esEfec    = /efectivo|cash/.test(txt);
-    const tipo = esEfec ? "efectivo" : esClasica ? "clásica" : esPrepago ? "prepago" : null;
+    const modalidad = detectarModalidadUSD(txt);
+    const tipo = { usd_efectivo: "efectivo", usd_clasica: "clásica", usd_prepago: "prepago" }[modalidad] || null;
     const m = lang === "pt"
         ? `Certo${tipo ? ` (${tipo})` : ""} 💵\n\nQual o valor em USD que quer enviar?`
         : `Perfecto${tipo ? ` (${tipo})` : ""} 💵\n\n¿Cuánto USD quieres enviar?`;
     // Mismo mecanismo que tasaMLC() (ver cotizacion-flow.js) -- deja pendiente
-    // el sub-tipo USD ya reconocido en ESTE mensaje (o "usd_clasica" por
-    // defecto, mismo criterio que la línea de abajo en el bloque ── USD ──)
-    // para que un monto suelto en el siguiente mensaje, sin repetir "usd",
-    // se siga cotizando en USD.
-    const tipoUsdInterno = esEfec ? "usd_efectivo" : esPrepago ? "usd_prepago" : "usd_clasica";
+    // el sub-tipo USD ya reconocido en ESTE mensaje para que un monto suelto
+    // en el siguiente mensaje, sin repetir "usd", se siga cotizando en USD.
+    // Sin sub-tipo queda "usd" genérico: NO se asume Clásica (mismo criterio
+    // que el bloque ── USD ──); al llegar el monto se pregunta lo que falte.
+    const tipoUsdInterno = modalidad === "tarjeta" ? "usd_tarjeta" : (modalidad || "usd");
     await guardarCliente({ phone, ultimaPregunta: "moneda_pendiente", ultimasOpciones: [tipoUsdInterno] });
     await enviarSeguro(phone, m); return m;
 }

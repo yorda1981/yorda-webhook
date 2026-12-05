@@ -237,12 +237,18 @@ test('contexto CUP ya cotizado + "mejor en mlc 1000" -> cambia a MLC', async (t)
 
 // ── 7. Contexto USD pendiente + cantidad ambigua -> continúa USD ──
 
-test('preguntarCantidadUSD deja el contexto pendiente (moneda_pendiente=usd_clasica)', async (t) => {
+test('preguntarCantidadUSD deja el contexto pendiente sin asumir Clásica (moneda_pendiente=usd)', async (t) => {
     const mundo = mockMundo(t);
     await procesarMensaje("5511900010008", "quiero usd", "Cliente");
     const row = mundo.customers.get("5511900010008");
     assert.equal(row.ultima_pregunta, "moneda_pendiente");
-    assert.deepEqual(row.ultimas_opciones, ["usd_clasica"]);
+    assert.deepEqual(row.ultimas_opciones, ["usd"]);
+});
+
+test('preguntarCantidadUSD conserva el sub-tipo dicho ("quiero usd classica" -> usd_clasica)', async (t) => {
+    const mundo = mockMundo(t);
+    await procesarMensaje("5511900010018", "quiero usd classica", "Cliente");
+    assert.deepEqual(mundo.customers.get("5511900010018").ultimas_opciones, ["usd_clasica"]);
 });
 
 test('contexto USD pendiente + cantidad ambigua ("1000") -> continúa USD, no CUP', async (t) => {

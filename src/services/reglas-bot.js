@@ -562,6 +562,37 @@ function monedaPendienteDeContexto(cliente) {
     return opciones[0] || null;
 }
 
+// MODALIDAD USD — ÚNICO lugar que reconoce efectivo / Clásica / Prepago /
+// "tarjeta" (sin tipo). Antes había cinco regex distintas en openai.js y no
+// coincidían entre sí: "150 USD classica" (doble s, portugués/errata) no se
+// reconocía en la rama que cotiza y el bot preguntaba efectivo/tarjeta y
+// luego Clásica/Prepago, aunque el cliente ya lo había dicho.
+// Texto normalizado (norm: minúsculas, sin tildes). Devuelve
+// "usd_efectivo" | "usd_clasica" | "usd_prepago" | "tarjeta" | null.
+// Señales contradictorias (Clásica y Prepago, o efectivo y un tipo de
+// tarjeta) -> null: se pregunta en vez de adivinar.
+// `estricto`: en respuesta a una pregunta del bot no se usan las señales
+// débiles de efectivo (vender/cambiar/comprar), que ahí suelen significar
+// otra cosa ("cambiar el monto").
+const USD_EFECTIVO_FUERTE = /\b(efectivos?|efetivos?|cash|en mano|en la mano|em maos|na mao|fisico)\b/;
+const USD_EFECTIVO_DEBIL  = /\b(vender|cambiar|comprar)\b/;
+const USD_CLASICA = /\b(cl+as+i[ck]+[oa]*s?|clasic\w*|bpa|bandec|metropolitano)\b/;
+const USD_PREPAGO = /\b(pre\s*-?\s*pag[oa]s?|prepag\w*|nauta|internacional)\b/;
+const USD_TARJETA = /\b(tarjeta|tarjetas|tarj|cartao|cartoes)\b/;
+
+function detectarModalidadUSD(txt, { estricto = false } = {}) {
+    const t = String(txt || "");
+    const clasica = USD_CLASICA.test(t), prepago = USD_PREPAGO.test(t);
+    const efectivo = USD_EFECTIVO_FUERTE.test(t) || (!estricto && USD_EFECTIVO_DEBIL.test(t) && !clasica && !prepago);
+    if (clasica && prepago) return null;
+    if (efectivo && (clasica || prepago)) return null;
+    if (efectivo) return "usd_efectivo";
+    if (clasica) return "usd_clasica";
+    if (prepago) return "usd_prepago";
+    if (USD_TARJETA.test(t)) return "tarjeta";
+    return null;
+}
+
 // ─────────────────────────────────────────────────────────
 // SEGUNDO SALTO DE NATURALIDAD — correcciones, pausas, cierre natural,
 // confusión y exploración vs decisión. Todas puras (solo texto/cliente),
@@ -799,6 +830,7 @@ module.exports = {
     interpretarSeleccionOpcion,
     interpretarTarjetaPorPalabra,
     monedaPendienteDeContexto,
+    detectarModalidadUSD,
     esRechazoTarjeta,
     esPausaTemporal,
     esSenalConfusion,

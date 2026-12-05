@@ -616,6 +616,101 @@ test("BLOQUEO: sigue teniendo prioridad absoluta -- ni una frase de corrección 
     assert.equal(await estaBloqueado("5511900010018"), true);
 });
 
+// ── INTENCIÓN COMPLETA EN USD: cotizar directo, preguntar solo lo que falta ──
+// Caso real: «150 USD classica» -> el bot preguntó efectivo/tarjeta y luego
+// Clásica/Prepago. Causa: cinco regex distintas para la modalidad USD; la
+// rama que cotiza no reconocía "classica". Ahora hay una sola
+// (detectarModalidadUSD en reglas-bot.js).
+const TASAS_USD = { ...TASAS_DEFAULT, usd1: 300, usd2: 280 };
+
+for (const [frase, tasa] of [
+    ["150 USD classica", 300], ["150 usd clásica", 300], ["150 dolares clasica", 300],
+    ["quiero 150 usd para la clasica", 300], ["150 USD clasico bandec", 300],
+    ["150 usd prepago", 280], ["150 usd pre-pago", 280], ["150 usd pré pago", 280], ["150 dólares nauta", 280],
+    ["150 usd en efectivo", 300], ["150 usd efetivo", 300]
+]) {
+    test(`USD completo «${frase}» -> cotiza directo con la tasa vigente, sin preguntas`, async (t) => {
+        const mundo = mockMundoConversacional(t, { tasas: TASAS_USD });
+        const r = await procesarMensaje("5511900000901", frase, "Cliente");
+        assert.doesNotMatch(r, /efectivo o para una tarjeta|Clásica o Prepago/i);
+        assert.match(r, new RegExp(`150 USD = R\\$${(150 * tasa).toLocaleString("pt-BR")}|150 USD = R\\$${150 * tasa}`));
+        assert.match(mundo.customers.get("5511900000901").tipo_favorito, /^usd_(clasica|prepago|efectivo)$/);
+    });
+}
+
+test("USD con 'tarjeta' sin tipo -> pregunta SOLO Clásica/Prepago", async (t) => {
+    mockMundoConversacional(t, { tasas: TASAS_USD });
+    const r = await procesarMensaje("5511900000902", "150 usd para tarjeta", "Cliente");
+    assert.match(r, /Clásica o Prepago/i);
+    assert.doesNotMatch(r, /efectivo o para una tarjeta/i);
+});
+
+test("USD sin modalidad sigue preguntando efectivo/tarjeta (no se asume nada)", async (t) => {
+    mockMundoConversacional(t, { tasas: TASAS_USD });
+    const r = await procesarMensaje("5511900000903", "150 usd", "Cliente");
+    assert.match(r, /efectivo o para una tarjeta/i);
+});
+
+test("Clásica y Prepago a la vez -> pregunta en vez de adivinar", async (t) => {
+    mockMundoConversacional(t, { tasas: TASAS_USD });
+    const r = await procesarMensaje("5511900000904", "150 usd clasica o prepago", "Cliente");
+    assert.doesNotMatch(r, /USD = R\$/);
+});
+
+test("respuesta con más de lo preguntado: '¿efectivo o tarjeta?' -> 'tarjeta clásica' cotiza directo", async (t) => {
+    const mundo = mockMundoConversacional(t, { tasas: TASAS_USD });
+    const phone = "5511900000905";
+    await procesarMensaje(phone, "Necesito 100 dólares", "Cliente");
+    const r = await procesarMensaje(phone, "tarjeta clasica", "Cliente");
+    assert.match(r, /100 USD = R\$30\.000|100 USD = R\$30000/);
+    assert.equal(mundo.customers.get(phone).tipo_favorito, "usd_clasica");
+});
+
+test("respuesta libre a '¿Clásica o Prepago?': 'la prepago por favor' cotiza Prepago", async (t) => {
+    const mundo = mockMundoConversacional(t, { tasas: TASAS_USD });
+    const phone = "5511900000906";
+    await procesarMensaje(phone, "100 usd tarjeta", "Cliente");
+    const r = await procesarMensaje(phone, "la prepago por favor", "Cliente");
+    assert.match(r, /100 USD = R\$28\.000|100 USD = R\$28000/);
+    assert.equal(mundo.customers.get(phone).tipo_favorito, "usd_prepago");
+});
+
+test("menú numérico sigue funcionando (1 = efectivo, 2 = tarjeta -> 1 = Clásica)", async (t) => {
+    const mundo = mockMundoConversacional(t, { tasas: TASAS_USD });
+    const phone = "5511900000907";
+    await procesarMensaje(phone, "100 usd", "Cliente");
+    assert.match(await procesarMensaje(phone, "2", "Cliente"), /Clásica o Prepago/i);
+    assert.match(await procesarMensaje(phone, "1", "Cliente"), /100 USD = R\$/);
+    assert.equal(mundo.customers.get(phone).tipo_favorito, "usd_clasica");
+});
+
+test("contexto anterior: 'quiero usd para tarjeta' y luego '200' -> solo pregunta Clásica/Prepago", async (t) => {
+    mockMundoConversacional(t, { tasas: TASAS_USD });
+    const phone = "5511900000908";
+    await procesarMensaje(phone, "quiero usd para tarjeta", "Cliente");
+    const r = await procesarMensaje(phone, "200", "Cliente");
+    assert.match(r, /Clásica o Prepago/i);
+    assert.doesNotMatch(r, /efectivo o para una tarjeta/i);
+});
+
+test("contexto anterior: 'quiero usd classica' y luego '200' -> cotiza Clásica directo", async (t) => {
+    const mundo = mockMundoConversacional(t, { tasas: TASAS_USD });
+    const phone = "5511900000909";
+    await procesarMensaje(phone, "quiero usd classica", "Cliente");
+    const r = await procesarMensaje(phone, "200", "Cliente");
+    assert.match(r, /200 USD = R\$/);
+    assert.equal(mundo.customers.get(phone).tipo_favorito, "usd_clasica");
+});
+
+test("una pregunta de modalidad vencida (> 2 h) no convierte texto libre en cotización", async (t) => {
+    const mundo = mockMundoConversacional(t, { tasas: TASAS_USD });
+    const phone = "5511900000910";
+    mundo.customers.set(phone, { phone, ultimo_monto: 100, tipo_favorito: "usd_pendiente_modalidad",
+        estado: "cotizacion_realizada", fecha_cotizacion: new Date(Date.now() - 3 * 3600e3).toISOString() });
+    const r = await procesarMensaje(phone, "mi tarjeta es la clasica de siempre", "Cliente");
+    assert.doesNotMatch(r || "", /100 USD = R\$/);
+});
+
 test("USD efectivo: la cotización muestra el total en reales, nunca 'R$NaN'", async (t) => {
     mockMundoConversacional(t, { tasas: { ...TASAS_DEFAULT, usd1: 300 } });
     const r = await procesarMensaje("5511900000920", "100 usd efectivo", "Cliente");
