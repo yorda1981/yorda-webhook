@@ -581,6 +581,66 @@ async function applyProposal(db, current, proposal, snapshot) {
     }
 }
 
+// ─────────────────────────────────────────────────────────
+// ANÁLISIS AUTOMÁTICO SOLO CUANDO APORTA
+// Antes: ~6 análisis/día (cada 6 h + uno por reinicio) aunque nada hubiera
+// cambiado; 31 seguidos terminaron SIN_DECISION con las mismas 4 propuestas.
+// El caché por contexto no actuaba porque los contadores de 24 h cambian
+// siempre. Ahora, solo en el disparo automático (el manual del panel no se
+// toca):
+//  - no se repite si el último análisis tiene < 6 h (reinicios);
+//  - tras SIN_DECISION no se repite en 24 h salvo cambio comercial real
+//    (huella de oportunidades distinta). Los contadores de 24 h no cuentan.
+// Reutiliza director_ai_usage (la huella va en contextMetrics).
+// ─────────────────────────────────────────────────────────
+const MIN_REANALISIS_MS = REVIEW_INTERVAL_MS - 15 * 60 * 1000; // tolera el desfase del propio tick
+const ESPERA_TRAS_SIN_DECISION_MS = 24 * 60 * 60 * 1000;
+
+// Los conteos de candidatos (cada uno es una oportunidad individual) se
+// comparan EXACTOS: un solo cliente nuevo en recuperación, segunda remesa,
+// referidos o conversión basta para analizar. Solo la base de clientes con
+// remesa (contexto, no candidatos) va en tramos de ~20 % para que su ruido
+// no dispare análisis.
+const exacto = value => Math.max(0, Math.round(n(value)));
+function tramo(value) {
+    const v = exacto(value);
+    return v <= 10 ? v : `~${Math.round(Math.log(v) / Math.log(1.2))}`;
+}
+
+// Situación comercial que origina las propuestas + decisión vigente. Los
+// contadores de 24 h (conversaciones, cotizaciones, remesas, altas) no entran.
+function huellaComercial(snapshot, current = null, executionPackage = null) {
+    const f = snapshot?.funnel || {};
+    return JSON.stringify({
+        recuperacion: [exacto(snapshot?.cotizacionesSinCierre48h), exacto(snapshot?.abandonos7d)],
+        segundaRemesa: [exacto(f.primerasRemesas30d), exacto(snapshot?.secondTransferCandidates)],
+        referidos: [tramo(snapshot?.clientesConRemesa30d), exacto(snapshot?.referralSummary?.vinculados)],
+        conversion: [exacto(f.cotizacionesAbiertas30d), exacto(f.clientesFrecuentesSinOperacionActiva), exacto(snapshot?.operacionesPendientes48h)],
+        decision: current ? `${current.id}:${current.estado || "VIGENTE"}:${executionPackage?.estado || "-"}` : null
+    });
+}
+
+async function ultimoAnalisisDecision(db) {
+    const result = await db.query(`
+        SELECT creado_at, metadata->'cachedResponse'->>'accion' AS accion,
+               metadata->'contextMetrics'->>'huellaComercial' AS huella
+        FROM director_ai_usage
+        WHERE tarea = 'decision' AND resultado = 'COMPLETADO'
+        ORDER BY creado_at DESC LIMIT 1`);
+    return result.rows[0] || null;
+}
+
+// null = analizar. Pura (probada en test/director-optimizacion.test.js).
+function motivoOmitirAnalisis(ultimo, huella, ahora = Date.now()) {
+    if (!ultimo?.creado_at) return null;
+    const edad = ahora - new Date(ultimo.creado_at).getTime();
+    if (!Number.isFinite(edad)) return null;
+    if (edad < MIN_REANALISIS_MS) return "ANALISIS_RECIENTE";
+    if (ultimo.accion === "SIN_DECISION" && edad < ESPERA_TRAS_SIN_DECISION_MS && ultimo.huella && ultimo.huella === huella)
+        return "SIN_DECISION_SIN_CAMBIO_COMERCIAL";
+    return null;
+}
+
 async function evaluateBestDecision(dependencies = {}) {
     const db = dependencies.pool || pool;
     const llm = dependencies.llm || llmGateway;
@@ -596,10 +656,20 @@ async function evaluateBestDecision(dependencies = {}) {
         remesasOContactosEjecutados: executionPackage.contenido?.ejecucion?.completados ?? null,
         activosBibliotecaCreados: executionPackage.contenido?.ejecucion?.activosBiblioteca || []
     } : null;
+    const huella = huellaComercial(snapshot, current, executionPackage);
+    if (dependencies.automatico) {
+        const ultimo = await ultimoAnalisisDecision(db);
+        const motivo = motivoOmitirAnalisis(ultimo, huella, dependencies.now ? dependencies.now().getTime() : Date.now());
+        if (motivo) {
+            console.log(`🧭 Director: análisis omitido (${motivo}); último ${new Date(ultimo.creado_at).toISOString()}, sin llamada a IA.`);
+            return { decision: current, changed: false, reason: motivo, omitido: true, executionPackage };
+        }
+        console.log(`🧭 Director: análisis ejecutado (${!ultimo ? "PRIMER_ANALISIS" : ultimo.accion === "SIN_DECISION" && ultimo.huella === huella ? "REVISION_24H" : ultimo.accion === "SIN_DECISION" ? "CAMBIO_COMERCIAL" : "REVISION_PERIODICA"}).`);
+    }
     const user = buildDecisionContext(facts, current, executionFeedback);
     const proposal = await generateCommercialProposal(llm, user, facts, snapshot.escenariosPromocion, analysisId, {
         hechosAgregados: facts.length, filasClientesIncluidas: 0, filasOperacionesIncluidas: 0,
-        mensajesConversacionalesIncluidos: 0, contextoCrudoIncluido: false
+        mensajesConversacionalesIncluidos: 0, contextoCrudoIncluido: false, huellaComercial: huella
     }, snapshot.referralEconomics);
     if (!proposal.alternativesValid) {
         return { decision: current, changed: false, reason: "ALTERNATIVAS_INSUFICIENTES",
@@ -662,7 +732,7 @@ function startBestDecision(dependencies = {}) {
         const today = fechaSaoPaulo(dependencies.now ? dependencies.now() : new Date());
         if (limitDay === today) return { skipped: "LIMITE_DIARIO_IA" };
         try {
-            const result = await (dependencies.refresh || refreshBestDecision)(dependencies);
+            const result = await (dependencies.refresh || refreshBestDecision)({ ...dependencies, automatico: true });
             if (result?.reason === "LIMITE_DIARIO_IA") {
                 limitDay = today;
                 console.log(`ℹ️ Mejor Decisión Disponible: límite diario de IA alcanzado (${result.code}); se reanuda mañana.`);
@@ -684,5 +754,6 @@ module.exports = {
     buildDecisionContext, compactPromotionEvidence,
     snapshotFacts, commercialOutcomeMetrics, withOutcomeObservation, mechanismsAreDistinct, mapDecision, normalizeProposal,
     opportunityCoverageValid, prepareMandatoryComparison, generateCommercialProposal, replacementAllowed, applyProposal, getBestDecision, evaluateBestDecision,
-    referralCandidateEvaluated, refreshBestDecision, closeDecision, startBestDecision, REVIEW_INTERVAL_MS
+    referralCandidateEvaluated, refreshBestDecision, closeDecision, startBestDecision, REVIEW_INTERVAL_MS,
+    huellaComercial, motivoOmitirAnalisis, MIN_REANALISIS_MS, ESPERA_TRAS_SIN_DECISION_MS
 };
