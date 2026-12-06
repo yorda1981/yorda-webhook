@@ -389,6 +389,33 @@ async function hasPromoForDay(db, date) {
     return result.rows[0]?.exists === true;
 }
 
+// Categorías cuyo último resultado (7 días, antes de hoy) fue RECHAZADO. Los
+// intentos rechazados no cuentan como exposición, así que sin esto la
+// rotación elegía la misma categoría cada día y volvía a fallar (18/11–01/12
+// con FAQ; 05–06/12 con confianza). La validación no cambia.
+async function categoriasRechazadasRecientes(db, date) {
+    try {
+        const result = await db.query(`
+            SELECT DISTINCT ON (detalle->'marketing'->>'category')
+                   detalle->'marketing'->>'category' AS categoria, detalle->'marketing'->>'status' AS status
+            FROM director_runs
+            WHERE detalle->'marketing'->>'category' IS NOT NULL
+              AND fecha >= $1::date - 7 AND fecha < $1::date
+            ORDER BY detalle->'marketing'->>'category', id DESC`, [date]);
+        return new Set(result.rows.filter(row => row.status === "RECHAZADO").map(row => row.categoria));
+    } catch (error) {
+        console.error("❌ Marketero: no se pudo leer el historial de rechazos:", error.message);
+        return new Set();
+    }
+}
+
+// Si todas las categorías disponibles fueron rechazadas, se usan todas: la
+// rotación nunca se queda sin candidata.
+function categoriasElegibles(disponibles, rechazadas) {
+    const elegibles = disponibles.filter(category => !rechazadas.has(category));
+    return elegibles.length ? elegibles : disponibles;
+}
+
 async function selectObjective(db, available, now, dependencies = {}) {
     const funnel = await (dependencies.funnel || commercialFunnel).obtenerResumen(30, db).catch(() => ({}));
     const history = dependencies.recentContent || await getRecentComparableContent(db);
@@ -452,7 +479,8 @@ async function runDaily({ db = pool, now = new Date(), marketerConfig = null, ma
     }
     if (!factsByCategory.size) return { status: "SIN_PUBLICACION", reason: "Ninguna categoría habilitada tiene hechos comerciales verificables ahora." };
     const recentContent = await getRecentComparableContent(db);
-    const objective = await selectObjective(db, [...factsByCategory.keys()], now, { ...dependencies, recentContent });
+    const rechazadas = await categoriasRechazadasRecientes(db, date);
+    const objective = await selectObjective(db, categoriasElegibles([...factsByCategory.keys()], rechazadas), now, { ...dependencies, recentContent });
     if (!objective) return { status: "SIN_PUBLICACION", reason: "No hay objetivo editorial disponible." };
 
     const facts = factsByCategory.get(objective.category).facts;
@@ -640,6 +668,8 @@ async function getSnapshot(db = pool) {
             (SELECT COUNT(*)::int FROM content_items WHERE grupo=$1 AND origen_sistema LIKE 'marketer-%' AND creado_at>=NOW()-INTERVAL '7 days') AS generated,
             (SELECT COUNT(DISTINCT ev.entity_id)::int FROM content_events ev JOIN content_items ci ON ci.id=ev.entity_id WHERE ev.entity_type='CONTENT_ITEM' AND ev.event_type='CONTENT_MARKETER_VALIDATED' AND ci.origen_sistema LIKE 'marketer-%' AND ev.ocurrido_at>=NOW()-INTERVAL '7 days') AS validated,
             (SELECT COUNT(DISTINCT ev.entity_id)::int FROM content_events ev JOIN content_items ci ON ci.id=ev.entity_id WHERE ev.entity_type='CONTENT_ITEM' AND ev.event_type='CONTENT_MARKETER_REJECTED' AND ci.origen_sistema LIKE 'marketer-%' AND ev.ocurrido_at>=NOW()-INTERVAL '7 days') AS rejected,
+            (SELECT COUNT(*)::int FROM director_runs WHERE detalle->'marketing'->>'status'='RECHAZADO' AND detalle->'marketing'->>'contentId' IS NULL AND iniciado_at>=NOW()-INTERVAL '7 days') AS "generationRejected",
+            (SELECT COUNT(*)::int FROM director_runs WHERE detalle->'marketing'->>'status' IS DISTINCT FROM 'PROGRAMADO' AND detalle ? 'marketing' AND iniciado_at>=NOW()-INTERVAL '7 days') AS "daysWithoutScheduling",
             (SELECT COUNT(*)::int FROM content_schedules cs JOIN content_items ci ON ci.id=cs.content_item_id WHERE ci.grupo=$1 AND cs.idempotency_key LIKE 'marketer-%' AND cs.estado='PENDIENTE') AS scheduled,
             (SELECT COUNT(*)::int FROM content_publications cp JOIN content_items ci ON ci.id=cp.content_item_id WHERE ci.grupo=$1 AND ci.origen_sistema LIKE 'marketer-%' AND cp.estado='PUBLICADA' AND cp.publicada_at>=NOW()-INTERVAL '7 days') AS "providerAccepted",
             ((SELECT COUNT(*) FROM content_schedules cs JOIN content_items ci ON ci.id=cs.content_item_id WHERE ci.grupo=$1 AND cs.idempotency_key LIKE 'marketer-%' AND cs.estado IN ('FALLIDA','AMBIGUA') AND cs.ejecutada_at>=NOW()-INTERVAL '7 days')+
@@ -670,7 +700,10 @@ async function getSnapshot(db = pool) {
         settings: cfg.marketer || directorConfig.DEFAULT_MARKETER,
         timezone: TIME_ZONE,
         maxPerDay: MAX_PROMOTIONS_PER_DAY,
-        metrics: metrics.rows[0] || { generated: 0, validated: 0, rejected: 0, scheduled: 0, providerAccepted: 0, failed: 0 },
+        // Ejecución terminada ≠ contenido aceptado ≠ programado ≠ enviado:
+        // generationRejected (redacción rechazada, sin pieza), rejected (pieza
+        // rechazada), scheduled (programada), providerAccepted (Z-API aceptó).
+        metrics: metrics.rows[0] || { generated: 0, validated: 0, rejected: 0, generationRejected: 0, daysWithoutScheduling: 0, scheduled: 0, providerAccepted: 0, failed: 0 },
         categories: categories.rows,
         upcoming: upcoming.rows,
         recent: latest.rows,
@@ -741,6 +774,6 @@ module.exports = {
     TIME_ZONE, GROUP, MAX_PROMOTIONS_PER_DAY, MAX_GENERATION_ATTEMPTS, POLICY_VERSION, CATEGORY_NAMES, CATEGORY_CTAS, FACTS,
     assertSafeHook, marketerSchema, claimMatchesVerifiedFact, validateGeneratedCampaign, buildPrompt, buildCategoryContent, loadCategoryFacts, selectObjective,
     hasPromoForDay, runDaily, validateBeforePublish, getSnapshot, setSettings, cancelPendingPromotions,
-    isActiveReferralConfig, referralBudget, similarityTokens, tokenSimilarity, stableJson,
+    isActiveReferralConfig, referralBudget, similarityTokens, categoriasRechazadasRecientes, categoriasElegibles, tokenSimilarity, stableJson,
     getRecentComparableContent, summarizeRecentMessages, findRecentSimilarContent
 };

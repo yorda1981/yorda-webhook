@@ -212,6 +212,30 @@ function impactOf(puntuaciones) {
 
 // Una sola competición: noticias y temas permanentes medidos con la misma vara.
 // Devuelve los candidatos válidos ordenados por impacto comercial.
+// La ejecución diaria puede terminar bien sin dejar publicación comercial
+// programada (redacción rechazada, sin categorías, horario pasado). Eso no es
+// un éxito comercial: se registra y se avisa al administrador con el
+// mecanismo existente (enviarSeguro a ADMIN_PHONE). Devuelve true solo si el
+// proveedor aceptó el aviso.
+const MARKETING_SIN_AVISO = /Ya existe una publicaci[oó]n comercial|El objetivo editorial de hoy ya se proces/;
+async function avisarPublicacionNoProgramada(marketing, marketerConfig, dependencies = {}) {
+    if (!marketing || ["PROGRAMADO", "DESACTIVADO"].includes(marketing.status)) return null;
+    if (MARKETING_SIN_AVISO.test(marketing.reason || "")) return null;
+    console.warn(`⚠️ Marketero: publicación diaria NO programada (${marketing.status}${marketing.code ? `/${marketing.code}` : ""}; categoría ${marketing.category || "-"}).`);
+    try {
+        const { getAdminPhone, enviarSeguro } = require("../../flows/shared");
+        const phone = dependencies.adminPhone || getAdminPhone();
+        if (!phone) return false;
+        const hora = String(marketerConfig?.time || "18:00").slice(0, 5);
+        const aceptado = await (dependencies.sendAdmin || enviarSeguro)(phone,
+            `⚠️ *PUBLICACIÓN DIARIA NO PROGRAMADA*\n\nLa publicación comercial de las ${hora} (São Paulo) no saldrá hoy.\n🏷️ Categoría: ${marketing.category || "-"}\n📋 Estado: ${marketing.status}${marketing.code ? ` (${marketing.code})` : ""}\n🔎 Motivo: ${String(marketing.reason || "-").slice(0, 300)}\n\nRevisar el marketero en el panel.`);
+        return aceptado === true;
+    } catch (error) {
+        console.error("❌ Aviso de publicación no programada:", error.message);
+        return false;
+    }
+}
+
 async function evaluateCandidates(news, permanentKeys, llm) {
     const user = candidateLists(news, permanentKeys);
     const { data } = await llm.completeJson({
@@ -512,6 +536,7 @@ async function runDirector({ disparo = "AUTOMATICO" } = {}, dependencies = {}) {
     } catch (error) {
         detalle.marketing = { status: "RECHAZADO", reason: String(error.message || error).slice(0, 250) };
     }
+    detalle.marketing.avisoAdmin = await avisarPublicacionNoProgramada(detalle.marketing, config.marketer, dependencies);
 
     try {
         let news = [];
@@ -670,6 +695,7 @@ function startContentDirector(dependencies = {}) {
 }
 
 module.exports = {
+    avisarPublicacionNoProgramada,
     NEWS_CATEGORIES,
     PERMANENT_TOPICS,
     MANUAL_SOURCE_NAME,
