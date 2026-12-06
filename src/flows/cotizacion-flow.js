@@ -1,14 +1,23 @@
 "use strict";
 
 const pool              = require("../../db");
-const { calcularOperacion, calcularCUPInversoConTasas } = require("../services/calculator");
+const { calcularOperacion, calcularCUPInversoConTasas, causaCalculoInvalido } = require("../services/calculator");
 const { guardarCliente }     = require("../services/customer-memory");
 const crm                    = require("../services/crm");
 const commercialFunnel       = require("../services/commercial-funnel");
 const {
     enviarSeguro, fmt, pick, pickL,
-    CIERRES_COT, CIERRES_COT_PT
+    CIERRES_COT, CIERRES_COT_PT, avisarCotizacionNoDisponible
 } = require("./shared");
+
+// Sin cálculo válido: se informa, se ofrece atención humana y se registra el
+// motivo (ver shared.js). Nunca se cotiza con otra tasa.
+async function noDisponible(phone, pushName, tipo, monto, lang, causa = null) {
+    return await avisarCotizacionNoDisponible(phone, {
+        nombre: pushName, tipo, monto, lang: lang === "pt" ? "pt" : "es",
+        causa: causa || await causaCalculoInvalido({ tipo, valor: monto })
+    });
+}
 
 // ─────────────────────────────────────────
 // HELPERS DB
@@ -47,7 +56,7 @@ async function leerTasas() {
 async function cotizarBRL(phone, pushName, valorFinal, lang, { budgetDeclared = false } = {}) {
     const nivelVip = await nivelVipPhone(phone);
     const r = await calcularOperacion({ tipo: "brl_cup", valor: valorFinal, nivelVip });
-    if (!r) return null;
+    if (!r) return await noDisponible(phone, pushName, "brl_cup", valorFinal, lang);
 
     await guardarCliente({
         phone, nombre: pushName, monto: valorFinal, tipo: "brl_cup",
@@ -78,8 +87,11 @@ async function cotizarBRL(phone, pushName, valorFinal, lang, { budgetDeclared = 
 // ─────────────────────────────────────────
 
 async function cotizarUSD(phone, pushName, valorFinal, tipo, lang, esEs) {
+    // Tarjeta sin Clásica/Prepago: se pregunta solo eso, nunca se asume una tasa.
+    if (tipo === "usd_pendiente_tipo") return await preguntarTipoUSD(phone, pushName, valorFinal, lang, esEs);
+    if (tipo === "usd_pendiente_modalidad") return await preguntarModalidadUSD(phone, pushName, valorFinal, lang, esEs);
     const r = await calcularOperacion({ tipo, valor: valorFinal });
-    if (!r) return null;
+    if (!r) return await noDisponible(phone, pushName, tipo, valorFinal, lang);
 
     await guardarCliente({
         phone, nombre: pushName, monto: valorFinal, tipo,
@@ -138,13 +150,7 @@ async function preguntarModalidadUSD(phone, pushName, valorFinal, lang, esEs) {
 
 async function cotizarMLC(phone, pushName, valorFinal, lang) {
     const r = await calcularOperacion({ tipo: "mlc", valor: valorFinal });
-    if (!r || r.tasa <= 0) {
-        const msg = lang === "pt"
-            ? "O MLC não está disponível no momento. Me diz quanto quer em reais ou USD 😊"
-            : "El MLC no está disponible por ahora. Dime cuánto quieres en reales o USD 😊";
-        await enviarSeguro(phone, msg);
-        return msg;
-    }
+    if (!r || r.tasa <= 0) return await noDisponible(phone, pushName, "mlc", valorFinal, lang);
     const nivelVip  = await nivelVipPhone(phone);
     const oferta    = await leerOferta(nivelVip > 0);
     const ofertaMsg = oferta ? `\n\n🔥 *OFERTA:* ${oferta}` : "";
@@ -239,7 +245,7 @@ function detectarCUPInverso(txt) {
 
 async function cotizarCUPInverso(phone, pushName, montoCUP, lang) {
     const t = await leerTasas();
-    if (!t) return null;
+    if (!t) return await noDisponible(phone, pushName, "brl_cup_inverso", montoCUP, lang, "tasas_no_disponibles");
 
     // Matemática por tramos en src/services/calculator.js (compartida con el
     // alta manual de transferencias del dashboard).
@@ -247,7 +253,8 @@ async function cotizarCUPInverso(phone, pushName, montoCUP, lang) {
     // Misma validación que calcularTransferenciaManual: sin tramos válidos o
     // con un resultado no finito/<= 0 no se cotiza (nunca R$NaN/Infinity).
     const tramosOk = ["brl_0", "brl_100", "brl_500", "brl_1000"].every(k => Number(t[k]) > 0);
-    if (!tramosOk || !Number.isFinite(realesNecesarios) || realesNecesarios <= 0) return null;
+    if (!tramosOk || !Number.isFinite(realesNecesarios) || realesNecesarios <= 0)
+        return await noDisponible(phone, pushName, "brl_cup_inverso", montoCUP, lang, "tasa_invalida_o_importe_invalido");
 
     const cupFmt = montoCUP >= 1000
         ? (montoCUP / 1000 % 1 === 0 ? `${montoCUP/1000} mil` : `${(montoCUP/1000).toFixed(1)} mil`)
@@ -282,7 +289,7 @@ async function cotizarCUPInverso(phone, pushName, montoCUP, lang) {
 
 async function consultarTasas(phone) {
     const t = await leerTasas();
-    if (!t) return null;
+    if (!t) return await noDisponible(phone, null, "consulta_tasas", null, "es", "tasas_no_disponibles");
     // Dos plantillas equivalentes (mismos números, mismo orden de tramos) --
     // solo varía la redacción, para que preguntar la tasa dos veces seguidas
     // no suene exactamente igual. Los valores nunca cambian, solo el texto.

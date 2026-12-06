@@ -513,12 +513,17 @@ async function procesarMensaje(phone, text, pushName = "", imageUrl = null, opci
                 return "";
             }
             if (cli2.ultimo_monto && Number(cli2.ultimo_monto) > 0) {
-                await guardarCliente({ phone, estado: "aguardando_comprovante", fechaEstado: new Date().toISOString(), fechaPix: new Date().toISOString() });
                 // FIX: el cliente ya indicó la tarjeta en ESTE mensaje (texto) — no hay que
                 // volver a preguntar cuál usar aunque tenga varias guardadas de antes.
                 const montoPago = await montoPagoEnReales(cli2);
-                const pagar = montoPago ? ` para pagar R$${fmt(montoPago)}` : "";
-                const m = lang === "pt" ? `Cartão salvo! 💳\n\nVou te mandar o PIX${pagar} 👇` : `¡Tarjeta guardada! 💳\n\nTe envío el PIX${pagar} 👇`;
+                if (!montoPago) {
+                    // Sin importe calculable no se anuncia ni se envía PIX:
+                    // _enviarPIXFinal pregunta lo que falta o informa y ofrece atención humana.
+                    await enviarSeguro(phone, lang === "pt" ? "Cartão salvo! 💳" : "¡Tarjeta guardada! 💳");
+                    return await _enviarPIXFinal(phone, cli2, esEs);
+                }
+                await guardarCliente({ phone, estado: "aguardando_comprovante", fechaEstado: new Date().toISOString(), fechaPix: new Date().toISOString() });
+                const m = lang === "pt" ? `Cartão salvo! 💳\n\nVou te mandar o PIX para pagar R$${fmt(montoPago)} 👇` : `¡Tarjeta guardada! 💳\n\nTe envío el PIX para pagar R$${fmt(montoPago)} 👇`;
                 await enviarSeguro(phone, m);
                 return await _enviarPIXFinal(phone, cli2, esEs);
             }
@@ -1327,12 +1332,17 @@ async function manejarImagen(phone, pushName, cliente, imageUrl, lang, esEs) {
                 return "";
             }
             if (cli2.ultimo_monto && Number(cli2.ultimo_monto) > 0) {
-                await guardarCliente({ phone, estado: "aguardando_comprovante", fechaEstado: new Date().toISOString(), fechaPix: new Date().toISOString() });
                 // FIX: el cliente ya indicó la tarjeta en ESTE mensaje (foto) — no hay que
                 // volver a preguntar cuál usar aunque tenga varias guardadas de antes.
                 const montoPago = await montoPagoEnReales(cli2);
-                const pagar = montoPago ? ` para pagar R$${fmt(montoPago)}` : "";
-                const m = lang === "pt" ? `Cartão salvo! 💳\n\nVou te mandar o PIX${pagar} 👇` : `¡Tarjeta guardada! 💳\n\nTe envío el PIX${pagar} 👇`;
+                if (!montoPago) {
+                    // Sin importe calculable no se anuncia ni se envía PIX:
+                    // _enviarPIXFinal pregunta lo que falta o informa y ofrece atención humana.
+                    await enviarSeguro(phone, lang === "pt" ? "Cartão salvo! 💳" : "¡Tarjeta guardada! 💳");
+                    return await _enviarPIXFinal(phone, cli2, esEs);
+                }
+                await guardarCliente({ phone, estado: "aguardando_comprovante", fechaEstado: new Date().toISOString(), fechaPix: new Date().toISOString() });
+                const m = lang === "pt" ? `Cartão salvo! 💳\n\nVou te mandar o PIX para pagar R$${fmt(montoPago)} 👇` : `¡Tarjeta guardada! 💳\n\nTe envío el PIX para pagar R$${fmt(montoPago)} 👇`;
                 await enviarSeguro(phone, m);
                 return await _enviarPIXFinal(phone, cli2, esEs);
             }

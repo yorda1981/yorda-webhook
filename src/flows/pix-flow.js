@@ -3,7 +3,7 @@
 const pool = require("../../db");
 const { guardarCliente, obtenerCliente, limpiarComprobantePendiente, archivarComprobantePendiente } = require("../services/customer-memory");
 const { agregarOperacion, existeOperacionPendiente, obtenerPendienteCliente }     = require("../services/operations");
-const { calcularOperacion }                                                        = require("../services/calculator");
+const { calcularOperacion, causaCalculoInvalido }                                  = require("../services/calculator");
 const { enviarMensaje, enviarImagen }                                              = require("../services/zapi");
 const crm                                                                          = require("../services/crm");
 const commercialFunnel                                                             = require("../services/commercial-funnel");
@@ -53,8 +53,26 @@ async function recargaSigueActiva(tipoRecarga) {
 const {
     enviarSeguro, limpiarSesion, fmt, pick, pickL,
     getPIXKey, getPIXHolder, getPIXBank, getPIXImage, getAdminPhone,
-    ESPERA_COMPROBANTE_ES, ESPERA_COMPROBANTE_PT, parseTarjetas
+    ESPERA_COMPROBANTE_ES, ESPERA_COMPROBANTE_PT, parseTarjetas, avisarCotizacionNoDisponible
 } = require("./shared");
+const { preguntarTipoUSD, preguntarModalidadUSD } = require("./cotizacion-flow");
+
+// El PIX solo sale con un importe calculable. Modalidad USD sin definir ->
+// se pregunta solo lo que falta (nunca se asume una tasa); tasa ausente o
+// importe inválido -> se informa y se ofrece atención humana, sin PIX.
+// null = se puede enviar el PIX.
+async function bloqueoPIXPorImporte(phone, cliente, esEs) {
+    const tipo = cliente?.tipo_favorito || "brl_cup";
+    if (String(tipo).startsWith("recarga_")) return null;
+    const monto = Number(cliente?.ultimo_monto);
+    const lang = esEs ? "es" : "pt";
+    if (tipo === "usd_pendiente_tipo") return await preguntarTipoUSD(phone, cliente?.nombre, monto, lang, esEs);
+    if (tipo === "usd_pendiente_modalidad") return await preguntarModalidadUSD(phone, cliente?.nombre, monto, lang, esEs);
+    if (await calcularOperacion({ tipo, valor: monto, nivelVip: Number(cliente?.nivel_vip || 0) })) return null;
+    return await avisarCotizacionNoDisponible(phone, { nombre: cliente?.nombre, tipo, monto, lang,
+        causa: await causaCalculoInvalido({ tipo, valor: monto }) });
+}
+
 
 // ─────────────────────────────────────────
 // NOTIFICAR ADMIN
@@ -162,6 +180,8 @@ async function enviarPIX(phone, cliente, esEs) {
 }
 
 async function _enviarPIXFinal(phone, cliente, esEs) {
+    const bloqueo = await bloqueoPIXPorImporte(phone, cliente, esEs);
+    if (bloqueo !== null) return bloqueo;
     await commercialFunnel.marcarAceptacion(phone);
     const key = getPIXKey(); const holder = getPIXHolder();
     const bank = getPIXBank(); const img = getPIXImage();
@@ -325,6 +345,16 @@ async function intentarCompletarOperacion(phone, pushName, cliente, esEs) {
     }
 
     const resultado = await calcularOperacion({ tipo: cliente.tipo_favorito, valor: cliente.ultimo_monto, nivelVip: Number(cliente.nivel_vip || 0) });
+
+    // Sin importe calculable (tasa ausente, modalidad sin definir) no se crea
+    // una operación con importe inválido: el comprobante queda guardado en
+    // staging (no se llama limpiarSesion) para revisión manual del operador.
+    if (!resultado && !esRecarga) {
+        console.error(`❌ intentarCompletarOperacion: importe no calculable para ${enmascararTelefono(phone)} (tipo=${cliente.tipo_favorito}) -- comprobante preservado, sin operación.`);
+        await avisarCotizacionNoDisponible(phone, { nombre: pushName || cliente.nombre, tipo: cliente.tipo_favorito, monto: cliente.ultimo_monto,
+            lang: esEs ? "es" : "pt", contexto: "comprobante", causa: await causaCalculoInvalido({ tipo: cliente.tipo_favorito, valor: cliente.ultimo_monto }) });
+        return true;
+    }
 
     // C1 (auditoría 7728e66): comprobante_pendiente ya NO se pone en false
     // ANTES de saber si agregarOperacion() tuvo éxito -- si fallara, dejaría

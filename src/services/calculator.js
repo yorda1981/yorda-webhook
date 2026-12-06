@@ -51,7 +51,9 @@ function calcularSinValidar({ tipo, valor, tasas, nivelVip }) {
         return { valor: monto, tasa: Number(tasas.usd1), cup: Math.floor(monto * Number(tasas.usd1)) };
     }
 
-    if (tipo === "usd_prepago" || tipo === "usd_pendiente_tipo") {
+    // "usd_pendiente_tipo" (tarjeta sin Clásica/Prepago) no tiene tasa: antes
+    // se cotizaba con la de Prepago sin que el cliente lo eligiera.
+    if (tipo === "usd_prepago") {
         return { valor: monto, tasa: Number(tasas.usd2), cup: Math.floor(monto * Number(tasas.usd2)) };
     }
 
@@ -123,4 +125,15 @@ async function calcularOperacion({ tipo, valor, nivelVip }) {
     return calcularConTasas({ tipo, valor, tasas, nivelVip });
 }
 
-module.exports = { calcularOperacion, calcularConTasas, calcularCUPInversoConTasas, calcularTransferenciaManual };
+// Motivo (para el registro interno) por el que calcularOperacion devolvió null.
+async function causaCalculoInvalido({ tipo, valor }) {
+    const tasas = await leerTasas();
+    if (!tasas) return "tasas_no_disponibles";
+    const v = Number(valor);
+    if (!Number.isFinite(v) || v <= 0) return "monto_invalido";
+    if (tipo === "usd_pendiente_tipo" || tipo === "usd_pendiente_modalidad") return "modalidad_sin_definir";
+    if (!calcularSinValidar({ tipo, valor, tasas })) return "modalidad_desconocida";
+    return "tasa_invalida_o_importe_invalido";
+}
+
+module.exports = { calcularOperacion, calcularConTasas, calcularCUPInversoConTasas, calcularTransferenciaManual, causaCalculoInvalido };

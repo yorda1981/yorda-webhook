@@ -3,6 +3,7 @@
 const { enviarConDelay }  = require("../services/zapi");
 const { limpiarSesionDB } = require("../services/customer-memory");
 const env                 = require("../config/env");
+const { log }             = require("../utils/structured-logger");
 
 // ─────────────────────────────────────────
 // CONSTANTES DE NEGOCIO
@@ -213,7 +214,65 @@ async function enviarSeguro(phone, msg, delay = null, jitter = true, transport =
 
 async function limpiarSesion(phone) { await limpiarSesionDB(phone); }
 
+// ─────────────────────────────────────────
+// COTIZACIÓN NO DISPONIBLE (tasa ausente o importe inválido)
+// ─────────────────────────────────────────
+// El cliente nunca queda sin respuesta ni recibe un importe falso: se le
+// explica, se avisa al operador (una vez cada 30 min por cliente) y se
+// registra el motivo. Nunca se usa otra tasa. Solo corre dentro de
+// procesarMensaje, que ya respeta la pausa humana y los bloqueos.
+const VENTANA_COTIZACION_NO_DISPONIBLE_MS = 30 * 60 * 1000;
+const avisosCotizacionNoDisponible = new Map(); // `${phone}|${contexto}|cliente` y `...|operador`
+
+// El bot solo dice "ya le avisé" si el proveedor ACEPTÓ el aviso al
+// operador (enviarSeguro === true). Un aviso fallido no se da por hecho y
+// se reintenta en el siguiente intento del cliente.
+async function avisarCotizacionNoDisponible(phone, { nombre = null, tipo = null, monto = null, causa = "calculo_invalido", lang = "es", contexto = "cotizacion" } = {}) {
+    const pt = lang === "pt";
+    const ahora = Date.now();
+    for (const [k, ts] of avisosCotizacionNoDisponible) if (ahora - ts >= VENTANA_COTIZACION_NO_DISPONIBLE_MS) avisosCotizacionNoDisponible.delete(k);
+    const base = `${phone}|${contexto}`;
+    const clienteYaInformado = avisosCotizacionNoDisponible.has(`${base}|cliente`);
+
+    let operadorAvisado = avisosCotizacionNoDisponible.has(`${base}|operador`);
+    if (!operadorAvisado) {
+        const adminPhone = getAdminPhone();
+        if (adminPhone) {
+            try {
+                const aceptado = await enviarSeguro(adminPhone,
+                    `⚠️ *${contexto === "comprobante" ? "COMPROBANTE SIN IMPORTE CALCULABLE" : "COTIZACIÓN NO DISPONIBLE"}*\n\n👤 Cliente: ${nombre || "-"}\n📱 Teléfono: ${phone}\n💱 Modalidad: ${tipo || "-"}\n💵 Monto: ${monto ?? "-"}\n🔎 Causa: ${causa}\n\nEl bot no envió PIX ni creó operación${contexto === "comprobante" ? " (comprobante guardado)" : ""}. Atender al cliente manualmente.`);
+                operadorAvisado = aceptado === true;
+            } catch (e) {
+                console.error("❌ Aviso de cotización no disponible al operador:", e.message);
+            }
+            if (operadorAvisado) avisosCotizacionNoDisponible.set(`${base}|operador`, ahora);
+        }
+    }
+    log("QUOTE_UNAVAILABLE", { phone, tipo, monto, causa, contexto, repetido: clienteYaInformado, operadorAvisado });
+
+    let m;
+    if (contexto === "comprobante") {
+        m = clienteYaInformado
+            ? (pt ? "Seu comprovante continua guardado para revisão do Yordanys ✅" : "Tu comprobante sigue guardado para que Yordanys lo revise ✅")
+            : (pt ? `Recebi seu comprovante ✅ Não consegui calcular automaticamente o valor deste envio; ficou guardado para o Yordanys revisar pessoalmente${operadorAvisado ? " — já avisei ele" : ""}.`
+                  : `Recibí tu comprobante ✅ No pude calcular automáticamente el importe de este envío; quedó guardado para que Yordanys lo revise personalmente${operadorAvisado ? " (ya le avisé)" : ""}.`);
+    } else if (clienteYaInformado) {
+        m = operadorAvisado
+            ? (pt ? "Ainda não consigo calcular essa cotação 🙏 O Yordanys já foi avisado e te atende pessoalmente." : "Todavía no puedo calcular esa cotización 🙏 Yordanys ya está avisado y te atiende personalmente.")
+            : (pt ? "Ainda não consigo calcular essa cotação 🙏 Se preferir, o Yordanys pode te atender pessoalmente por aqui." : "Todavía no puedo calcular esa cotización 🙏 Si prefieres, Yordanys puede atenderte personalmente por aquí.");
+    } else {
+        m = operadorAvisado
+            ? (pt ? "Neste momento não consigo calcular essa cotação 🙏 Se quiser, o Yordanys te atende pessoalmente — já avisei ele." : "En este momento no puedo calcular esa cotización 🙏 Si quieres, Yordanys te atiende personalmente; ya le avisé.")
+            : (pt ? "Neste momento não consigo calcular essa cotação 🙏 Se quiser, o Yordanys pode te atender pessoalmente por aqui." : "En este momento no puedo calcular esa cotización 🙏 Si quieres, Yordanys puede atenderte personalmente por aquí.");
+    }
+    await enviarSeguro(phone, m);
+    avisosCotizacionNoDisponible.set(`${base}|cliente`, ahora);
+    return m;
+}
+
 module.exports = {
+    avisarCotizacionNoDisponible,
+    _reiniciarAvisosCotizacion: () => avisosCotizacionNoDisponible.clear(),
     DOS_HORAS,
     getPIXKey, getPIXHolder, getPIXBank, getPIXImage, getAdminPhone, getEntregaContactPhone, getPIXAliases,
     destinatariosInternosEntregas, destinatariosInternosEntregasDetallados,

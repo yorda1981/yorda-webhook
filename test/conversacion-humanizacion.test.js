@@ -733,3 +733,10 @@ test("modalidad USD sin definir: retomar el envío no muestra los USD como si fu
     const r = await procesarMensaje(phone, "quiero enviar dinero a cuba", "Cliente");
     assert.doesNotMatch(String(r), /R\$100\b|NaN|R\$0\b/);
 });
+
+test("flujo completo: tasa de Prepago ausente -> respuesta natural, sin silencio ni importe falso", async (t) => {
+    mockMundoConversacional(t, { tasas: { ...TASAS_DEFAULT, usd1: 300 } });
+    const r = await procesarMensaje("5511900000925", "100 usd prepago", "Cliente");
+    assert.match(r, /no puedo calcular esa cotización/i);
+    assert.doesNotMatch(r, /NaN|R\$0\b/);
+});
